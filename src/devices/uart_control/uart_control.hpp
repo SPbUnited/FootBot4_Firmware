@@ -71,12 +71,34 @@ struct TxTelemetry
 };
 #pragma pack(pop)
 
+// Status frame STM -> RPi, once a second: [kStatusSyncByte][TxStatus][XOR checksum of SYNC+payload]
+constexpr uint8_t kStatusSyncByte = 0x5B;
+
+// <12e = 24 bytes (frame = 26 bytes): for the wheel drives 1..4 as reported over CAN, NaN when a drive hasn't
+// reported the value for kDriveStatusMaxAge_ms
+#pragma pack(push, 1)
+struct TxStatus
+{
+    struct
+    {
+        uint16_t supply_voltage;  // [V]
+        uint16_t pcb_temp;        // [deg C] driver board
+        uint16_t motor_temp;      // [deg C]
+    } drives[4];
+};
+#pragma pack(pop)
+static_assert(sizeof(TxStatus) == 24, "must match STATUS_FMT in fb4-runner/src/protocol/uart.py");
+
 class UartControl : public UartControlConfig
 {
   private:
     static constexpr uint32_t kRxFrameLen = 1 + sizeof(RxPacket) + 1;
     static constexpr uint32_t kSettingsFrameLen = 1 + sizeof(SettingsPacket) + 1;
     static constexpr uint32_t kTxFrameLen = 1 + sizeof(TxTelemetry) + 1;
+    static constexpr uint32_t kStatusFrameLen = 1 + sizeof(TxStatus) + 1;
+    static constexpr uint32_t kStatusPeriod_ms = 1000;
+    // The drives report every value several times a second: older is a drive that is off or not on the bus
+    static constexpr uint32_t kDriveStatusMaxAge_ms = 2000;
     static constexpr uint32_t kRxBufSize = 256;
     // Toggling on every frame (100 Hz) just looks dimly lit, so blink at ~5 Hz instead
     static constexpr uint32_t kLedTogglePackets = 10;
@@ -98,6 +120,7 @@ class UartControl : public UartControlConfig
     SettingsPacket m_defaults{};  // the values before the first settings frame
     bool m_defaults_saved = false;
     bool m_link_active = false;
+    uint32_t m_lastStatus_ms = 0;
 
     // Robot id agreement with the RPi, see sync_robot_id()
     uint8_t m_known_id = kNoRobotId;  // robot_dev.robot_id as of the last check
@@ -108,6 +131,7 @@ class UartControl : public UartControlConfig
     static SettingsPacket current_settings();
     void sync_robot_id(uint8_t rpi_id);
     void stop_robot();
+    void send_status();
 
   public:
     volatile uint32_t m_lastPacketTime = 0;

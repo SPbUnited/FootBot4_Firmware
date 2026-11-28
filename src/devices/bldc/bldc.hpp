@@ -10,6 +10,9 @@ extern "C" volatile float can_drive_velocity[4];
 extern "C" volatile float can_drive_position[4];
 extern "C" volatile float can_driver_pcb_temperature[4];
 extern "C" volatile float can_motor_temperature[4];
+/** HAL_GetTick() when each drive last reported its supply voltage, driver board and motor temperature (in
+ * this order); 0: not yet. */
+extern "C" volatile uint32_t can_drive_status_ms[4][3];
 extern "C" volatile uint32_t bldc_monitor_target_tx_attempts;
 extern "C" volatile uint32_t bldc_monitor_target_tx_successes;
 extern "C" volatile uint32_t bldc_monitor_target_tx_failures;

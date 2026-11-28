@@ -14,6 +14,7 @@ extern "C"
     volatile float can_drive_position[4] = {};
     volatile float can_driver_pcb_temperature[4] = {};
     volatile float can_motor_temperature[4] = {};
+    volatile uint32_t can_drive_status_ms[4][3] = {};
     volatile uint32_t bldc_monitor_target_tx_attempts = 0;
     volatile uint32_t bldc_monitor_target_tx_successes = 0;
     volatile uint32_t bldc_monitor_target_tx_failures = 0;
@@ -193,6 +194,7 @@ void BldcsDriver::pollFeedback()
             std::memcpy(&voltage, response, sizeof(voltage));
             can_battery_voltage = voltage;
             can_drive_voltage[offset] = voltage;
+            can_drive_status_ms[offset][0] = HAL_GetTick();
             received_feedback_mask |= 1U << offset;
         }
         else if (register_addr == SHAFT_FEEDBACK_R && response_len == 2 * sizeof(float))
@@ -212,10 +214,12 @@ void BldcsDriver::pollFeedback()
             if (register_addr == PCB_TEMPERATURE_R)
             {
                 can_driver_pcb_temperature[offset] = temperature;
+                can_drive_status_ms[offset][1] = HAL_GetTick();
             }
             else
             {
                 can_motor_temperature[offset] = temperature;
+                can_drive_status_ms[offset][2] = HAL_GetTick();
             }
         }
     }

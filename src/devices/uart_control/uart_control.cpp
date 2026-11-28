@@ -1,5 +1,6 @@
 #include "uart_control.hpp"
 
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 
@@ -272,6 +273,37 @@ void UartControl::send_telemetry()
     frame[0] = kSyncByte;
     memcpy(frame + 1, &tel, sizeof(tel));
     frame[kTxFrameLen - 1] = compute_checksum(frame, kTxFrameLen - 1);
+
+    uart_instance.write(reinterpret_cast<const char *>(frame), sizeof(frame));
+
+    if (HAL_GetTick() - m_lastStatus_ms >= kStatusPeriod_ms)
+    {
+        m_lastStatus_ms = HAL_GetTick();
+        send_status();
+    }
+}
+
+void UartControl::send_status()
+{
+    const uint32_t now = HAL_GetTick();
+    const volatile float *values[3] = {can_drive_voltage, can_driver_pcb_temperature, can_motor_temperature};
+    TxStatus status = {};
+    for (uint8_t drive = 0; drive < 4; ++drive)
+    {
+        uint16_t *out[3] = {&status.drives[drive].supply_voltage, &status.drives[drive].pcb_temp,
+                            &status.drives[drive].motor_temp};
+        for (uint8_t i = 0; i < 3; ++i)
+        {
+            const uint32_t reported = can_drive_status_ms[drive][i];
+            const bool fresh = reported != 0 && now - reported <= kDriveStatusMaxAge_ms;
+            *out[i] = fp32_to_fp16(fresh ? values[i][drive] : NAN);
+        }
+    }
+
+    uint8_t frame[kStatusFrameLen];
+    frame[0] = kStatusSyncByte;
+    memcpy(frame + 1, &status, sizeof(status));
+    frame[kStatusFrameLen - 1] = compute_checksum(frame, kStatusFrameLen - 1);
 
     uart_instance.write(reinterpret_cast<const char *>(frame), sizeof(frame));
 }
