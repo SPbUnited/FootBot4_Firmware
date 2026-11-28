@@ -255,7 +255,8 @@ void UartControl::apply_settings(const SettingsPacket &pkt)
 
 bool UartControl::init()
 {
-    uart_instance.init();
+    // drivers::init() has initialized the UART already: a second init finds its RX DMA busy and leaves
+    // the driver unusable (write() sends nothing)
     return false;
 }
 
