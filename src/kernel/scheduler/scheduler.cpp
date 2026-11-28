@@ -3,10 +3,11 @@
 #include "apps/mainloop/mainloop.hpp"
 #include "apps/screen/screen.hpp"
 #include "apps/setting_broadcaster/setting_broadcaster.hpp"
+#include "devices/device_manager.hpp"
 #include "devices/logger/logger.hpp"
 #include "devices/shell/shell.hpp"
+#include "drivers/driver_manager.hpp"
 #include "drivers/system_clock/system_clock.hpp"
-#include "devices/device_manager.hpp"
 
 namespace kernel::scheduler
 {
@@ -46,7 +47,7 @@ TaskDescriptor tasks[app_count] = {
     {"setting_broadcaster",
      apps::setting_broadcaster::broadcast_settings,
      0,
-     TPS(1),
+     TPS(2),
      ksperiodic,
      idle,
      {0},
@@ -98,7 +99,9 @@ void yield()
         return;
     }
 
-    for (size_t app = 0; app < (devices::robot_dev.play_mode == devices::robot::PLAY ? app_setting_broadcaster : app_count); app++)
+    for (size_t app = 0;
+         app < (devices::robot_dev.play_mode == devices::robot::PLAY ? app_monitor_reset : app_count);  // PLAY: mainloop, screen, setting_broadcaster (no shell: UART4 is the RPi link)
+         app++)
     {
         if (tasks[app].is_pending == nullptr)
         {
@@ -110,6 +113,9 @@ void yield()
             run(static_cast<Apps>(app));
         }
     }
+
+    devices::bldcs_drv.pollFeedback();
+    drivers::can_drv.updateMonitorWindow();
 }
 
 void init()
