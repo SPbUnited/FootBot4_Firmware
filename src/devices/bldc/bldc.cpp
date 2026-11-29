@@ -90,10 +90,11 @@ void BldcsDriver::broadcastNextSetting(bool is_idle)
             }
             break;
         case 3:
-            if (!isnan(drive_vel_limit) && !isnan(drive_vel_limit_idle))
+            // Not PID_VELOCITY_LIMIT_RW: BLDC_SimpleFOC ignores its value (sets the PID limit to its current limit)
+            if (!isnan(drive_current_limit) && !isnan(drive_current_limit_idle))
             {
-                setDriveRegisterFloat(CANFuocoRegisterMap::PID_VELOCITY_LIMIT_RW,
-                                      is_idle ? drive_vel_limit_idle : drive_vel_limit);
+                setDriveRegisterFloat(CANFuocoRegisterMap::CURRENT_LIMIT_RW,
+                                      is_idle ? drive_current_limit_idle : drive_current_limit);
             }
             break;
         default:
@@ -122,13 +123,13 @@ void BldcsDriver::setDriveSettings(bool is_verbose, bool is_idle)
             kinfo("Set PID_VELOCITY_I_RW: %f", drive_vel_i);
         }
     }
-    if (!isnan(drive_vel_limit) && !isnan(drive_vel_limit_idle))
+    if (!isnan(drive_current_limit) && !isnan(drive_current_limit_idle))
     {
-        setDriveRegisterFloat(CANFuocoRegisterMap::PID_VELOCITY_LIMIT_RW,
-                              is_idle ? drive_vel_limit_idle : drive_vel_limit);
+        setDriveRegisterFloat(CANFuocoRegisterMap::CURRENT_LIMIT_RW,
+                              is_idle ? drive_current_limit_idle : drive_current_limit);
         if (is_verbose)
         {
-            kinfo("Set PID_VELOCITY_LIMIT_RW: %f", drive_vel_limit);
+            kinfo("Set CURRENT_LIMIT_RW: %f", is_idle ? drive_current_limit_idle : drive_current_limit);
         }
     }
 }

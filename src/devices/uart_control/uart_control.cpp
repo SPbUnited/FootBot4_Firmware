@@ -242,7 +242,7 @@ void UartControl::apply_settings(const SettingsPacket &pkt)
     wheel_pid |= set_or_default(bldcs_drv.drive_vel_i, pkt.wheel_vel_i, d.wheel_vel_i);
     if (wheel_pid)
     {
-        bldcs_drv.setDriveSettings();  // CAN to the motors, only when changed
+        bldcs_drv.setDriveSettings(false, robot_dev.is_idle);  // CAN to the motors, only when changed
     }
     if (changed || wheel_pid)
     {

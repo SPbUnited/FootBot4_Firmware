@@ -49,8 +49,12 @@ bldc::BldcsConfig bldcs_config = {
     // .drive_vel_limit_idle = 1.0,
     .drive_vel_p = NAN,
     .drive_vel_i = NAN,
-    .drive_vel_limit = NAN,
-    .drive_vel_limit_idle = NAN,
+    // [A] the drives' current limit: their own default in motion (motor_limits::default_current_a of
+    // BLDC_SimpleFOC), lowered after 10 s without motion (Robot::is_idle): at standstill the velocity PI
+    // (I on the hall encoder's noise) held the wheels with up to the full 1.3 A. 0 in idle: no torque,
+    // the wheels turn by hand (the drive accepts 0, FOC keeps running)
+    .drive_current_limit = 1.3,
+    .drive_current_limit_idle = 0.0,
 };
 
 bldc::BldcsDriver bldcs_drv(bldcs_config);

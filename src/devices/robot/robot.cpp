@@ -397,7 +397,13 @@ void Robot::act()
 
     chassis_drv.setVel(vel_local_output_smoothed);
 
+    const bool was_idle = is_idle;
     is_idle = drivers::system_clock::micros() - nonidle_timer > 10000000;
+    if (is_idle != was_idle)
+    {
+        // The drives' limit at once: setting_broadcaster sends it only every 2 s (its round of 4 at 2 Hz)
+        bldcs_drv.setDriveSettings(false, is_idle);
+    }
 
     if (dribbler_update)
     {

@@ -131,8 +131,10 @@ struct BldcsConfig
     drivers::can::CanDriver *can;
     float drive_vel_p;
     float drive_vel_i;
-    float drive_vel_limit;
-    float drive_vel_limit_idle;
+    // [A] the drives' current limit (CURRENT_LIMIT_RW; the drive clamps it to 4 A and sets its velocity PID
+    // output limit to it), lowered while the robot is idle; NaN: the drive's own (1.3 A)
+    float drive_current_limit;
+    float drive_current_limit_idle;
 };
 
 class BldcsDriver : public BldcsConfig

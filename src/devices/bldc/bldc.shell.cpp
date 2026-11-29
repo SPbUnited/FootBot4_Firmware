@@ -18,11 +18,11 @@ void setVelI(float val)
 SHELL_EXPORT_CMD(SHELL_CMD_PERMISSION(0) | SHELL_CMD_TYPE(SHELL_TYPE_CMD_FUNC), setVelI, setVelI,
                  set velocity PID I gain);
 
-void setVelLimit(float val)
+void setCurrentLimit(float val)
 {
-    devices::bldcs_drv.drive_vel_limit = val;
+    devices::bldcs_drv.drive_current_limit = val;
     devices::bldcs_drv.setDriveRegisterFloat(
-        devices::bldc::CANFuocoRegisterMap::PID_VELOCITY_LIMIT_RW, val);
+        devices::bldc::CANFuocoRegisterMap::CURRENT_LIMIT_RW, val);
 }
-SHELL_EXPORT_CMD(SHELL_CMD_PERMISSION(0) | SHELL_CMD_TYPE(SHELL_TYPE_CMD_FUNC), setVelLimit,
-                 setVelLimit, set velocity PID output limit);
+SHELL_EXPORT_CMD(SHELL_CMD_PERMISSION(0) | SHELL_CMD_TYPE(SHELL_TYPE_CMD_FUNC), setCurrentLimit,
+                 setCurrentLimit, set drive current limit [A]);
