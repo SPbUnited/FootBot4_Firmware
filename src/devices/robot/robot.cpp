@@ -36,6 +36,10 @@ uint8_t calculate_signature(RobotSettings config)
 
 void Robot::update_nonidle_timer()
 {
+    if (battery_stopped)
+    {
+        return;  // the RPi's commands don't move the robot any more: it goes idle (no torque) 10 s after the cutoff
+    }
     nonidle_timer = drivers::system_clock::micros();
 }
 
@@ -208,6 +212,8 @@ void Robot::sense()
 
     odom_dev.getState(&pos_global_current);
     // kicker_drv.get_voltage();
+
+    battery_dev.update();
 }
 
 void Robot::start_square_test()
@@ -348,7 +354,7 @@ void Robot::plan()
         drivers::in_pins[drivers::BUTTON_ADDR_DOWN].read() ||
         drivers::in_pins[drivers::BUTTON_SELECT].read())
     {
-        if (play_mode == PLAY)
+        if (play_mode == PLAY && !battery_dev.is_cut_off())
         {
             play_mode = TEST;
             test_timer = drivers::system_clock::micros();
@@ -357,6 +363,10 @@ void Robot::plan()
     }
     if (play_mode == TEST)
     {
+        if (battery_dev.is_cut_off())
+        {
+            square_running = false;
+        }
         update_square_test();
         if (!square_running)
         {
@@ -367,6 +377,20 @@ void Robot::plan()
 
 void Robot::act()
 {
+    if (battery_dev.is_cut_off())
+    {
+        // Nothing moves until a reset: the wheels slow down at max_linear_accel as on a stop command, the
+        // dribbler stops, the kicker discharges its capacitors. The RPi's commands still arrive, this overrides them
+        vel_local_output = {0, 0, 0};
+        kicker_voltage = 0;
+        kicker_mode = DISABLED;
+        if (!battery_stopped)
+        {
+            battery_stopped = true;
+            dribbler_update = true;
+        }
+    }
+
     float vel_abs =
         sqrt(vel_local_output.x * vel_local_output.x + vel_local_output.y * vel_local_output.y);
     if (vel_abs > max_linear_vel)
@@ -407,7 +431,7 @@ void Robot::act()
 
     if (dribbler_update)
     {
-        bldcs_drv.setDribblerVel(dribbler_setting * dribbler_setting_to_vel);
+        bldcs_drv.setDribblerVel(battery_stopped ? 0 : dribbler_setting * dribbler_setting_to_vel);
         dribbler_update = false;
     }
 

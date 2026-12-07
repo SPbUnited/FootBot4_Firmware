@@ -1,5 +1,8 @@
 #include "screen.hpp"
 
+#include <cstdio>
+#include <cstring>
+
 #include "apps/mainloop/mainloop.hpp"
 #include "devices/device_manager.hpp"
 #include "drivers/driver_manager.hpp"
@@ -182,6 +185,65 @@ void render_boot_page(uint8_t page, uint32_t elapsed)
     display.rect(114, 25, 13, 7, true);
     display.rectFill(115, 26, bar_width, 5, true);
     display.flush();
+}
+// Text of the given scale centered horizontally; the 5x7 font advances 6 px per character
+void print_centered(int y, uint8_t scale, const char *text)
+{
+    const int width = static_cast<int>(strlen(text)) * 6 * scale - scale;
+    display.setTextSize(scale);
+    display.setCursor((128 - width) / 2, y);
+    display.printf("%s", text);
+}
+
+// Low battery over the main screen, blinking so that it is seen from across the field: the warning takes the
+// right column every other second (the id stays), the cutoff takes the whole screen
+void draw_battery_warning(int right_x)
+{
+    using devices::battery::BatteryState;
+    const BatteryState state = devices::battery_dev.state();
+    float voltage = 0;
+    const bool has_voltage = devices::battery_dev.voltage(&voltage);
+    const uint32_t now_ms = HAL_GetTick();
+
+    if (state == BatteryState::CUTOFF)
+    {
+        const bool inverted = (now_ms / 500) % 2 == 0;
+        char line[24];
+        display.fill(inverted);
+        display.setTextColor(!inverted);
+        print_centered(1, 2, "LOW BAT");
+        if (has_voltage)
+        {
+            snprintf(line, sizeof(line), "STOPPED  %.1f V", voltage);
+        }
+        else
+        {
+            snprintf(line, sizeof(line), "STOPPED");
+        }
+        print_centered(17, 1, line);
+        print_centered(25, 1, "CHANGE BATTERY");
+        display.setTextColor(true);
+        display.setTextSize(1);
+        return;
+    }
+    if (state != BatteryState::LOW || (now_ms / 1000) % 2 != 0)
+    {
+        return;
+    }
+
+    display.rectFill(right_x - 2, 0, 128 - (right_x - 2), 32, true);
+    display.setTextColor(false);
+    display.setTextSize(2);
+    display.setCursor(right_x + 2, 1);
+    display.printf("LOW");
+    // An almost empty battery
+    display.rect(right_x + 42, 2, 24, 12, false);
+    display.rectFill(right_x + 66, 5, 3, 6, false);
+    display.rectFill(right_x + 44, 4, 4, 8, false);
+    display.setCursor(right_x + 2, 17);
+    display.printf("%.1fV", voltage);
+    display.setTextColor(true);
+    display.setTextSize(1);
 }
 }  // namespace
 
@@ -415,6 +477,10 @@ void screen()
     //         is_updating = false;
     //     }
     // }
+    if (save_progress == 0)
+    {
+        draw_battery_warning(right_x);
+    }
     display.flush();
     // anim = ! anim;
 }

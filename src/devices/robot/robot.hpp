@@ -2,6 +2,7 @@
 
 #include <map>
 
+#include "devices/battery/battery.hpp"
 #include "devices/bldc/bldc.hpp"
 #include "devices/chassis/chassis.hpp"
 #include "devices/imu/imu.hpp"
@@ -53,6 +54,7 @@ struct RobotConfig
     devices::bldc::BldcsDriver &bldcs_drv;
     devices::imu::BNO055 &bno055_drv;
     devices::kicker::Kicker &kicker_drv;
+    devices::battery::BatteryMonitor &battery_dev;
 };
 
 struct RobotSettings
@@ -102,6 +104,9 @@ struct Robot : RobotSettings, RobotConfig
     float kicker_voltage;  // [V] capacitor target, 0 - don't charge
     uint8_t dribbler_setting;
     bool dribbler_update;
+    // act() has applied the battery cutoff (battery_dev.is_cut_off()): the dribbler is stopped, commands no
+    // longer keep the robot from going idle
+    bool battery_stopped = false;
 
     uint32_t nonidle_timer;
     // Angular commands below these keep the robot idle, so heading-hold jitter doesn't wake it

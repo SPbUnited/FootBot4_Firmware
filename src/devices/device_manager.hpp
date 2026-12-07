@@ -1,5 +1,6 @@
 #pragma once
 
+#include "battery/battery.hpp"
 #include "bldc/bldc.hpp"
 #include "chassis/chassis.hpp"
 #include "drivers/driver_manager.hpp"
@@ -20,6 +21,7 @@ namespace devices
 
 extern oled::OledDriver oled_drv;
 extern bldc::BldcsDriver bldcs_drv;
+extern battery::BatteryMonitor battery_dev;
 extern chassis::Chassis chassis_drv;
 extern odom::Odometer odom_dev;
 extern robot::Robot robot_dev;

@@ -59,6 +59,8 @@ bldc::BldcsConfig bldcs_config = {
 
 bldc::BldcsDriver bldcs_drv(bldcs_config);
 
+battery::BatteryMonitor battery_dev;
+
 chassis::ChassisConfig chassis_config = {
     .bldcs = &bldcs_drv,
     .wheel_angles = {1.0472, 2.4433, -2.4433, -1.0472},
@@ -101,7 +103,8 @@ robot::RobotConfig robot_config = {.odom_dev = odom_dev,
                                    .chassis_drv = chassis_drv,
                                    .bldcs_drv = bldcs_drv,
                                    .bno055_drv = bno055_drv,
-                                   .kicker_drv = kicker_drv};
+                                   .kicker_drv = kicker_drv,
+                                   .battery_dev = battery_dev};
 
 robot::Robot robot_dev(robot_settings, robot_config);
 
