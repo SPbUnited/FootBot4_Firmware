@@ -196,7 +196,7 @@ void print_centered(int y, uint8_t scale, const char *text)
 }
 
 // Low battery over the main screen, blinking so that it is seen from across the field: the warning takes the
-// right column every other second (the id stays), the cutoff takes the whole screen
+// right column every other second (the id stays), the stop and the power off take the whole screen
 void draw_battery_warning(int right_x)
 {
     using devices::battery::BatteryState;
@@ -205,28 +205,43 @@ void draw_battery_warning(int right_x)
     const bool has_voltage = devices::battery_dev.voltage(&voltage);
     const uint32_t now_ms = HAL_GetTick();
 
-    if (state == BatteryState::CUTOFF)
+    if (state == BatteryState::STOPPED || state == BatteryState::POWER_OFF)
     {
         const bool inverted = (now_ms / 500) % 2 == 0;
+        const bool is_off = state == BatteryState::POWER_OFF;  // seen only when the latch keeps the power on
+        uint32_t power_off_ms = 0;
+        const bool counting = devices::battery_dev.power_off_countdown(&power_off_ms);
         char line[24];
         display.fill(inverted);
         display.setTextColor(!inverted);
         print_centered(1, 2, "LOW BAT");
         if (has_voltage)
         {
-            snprintf(line, sizeof(line), "STOPPED  %.1f V", voltage);
+            snprintf(line, sizeof(line), "%s  %.1f V", is_off ? "OFF" : "STOPPED", voltage);
         }
         else
         {
-            snprintf(line, sizeof(line), "STOPPED");
+            snprintf(line, sizeof(line), "%s", is_off ? "OFF" : "STOPPED");
         }
         print_centered(17, 1, line);
-        print_centered(25, 1, "CHANGE BATTERY");
+        if (is_off)
+        {
+            snprintf(line, sizeof(line), "POWER OFF");
+        }
+        else if (counting)
+        {
+            snprintf(line, sizeof(line), "POWER OFF IN %lu s", (power_off_ms + 999) / 1000);
+        }
+        else
+        {
+            snprintf(line, sizeof(line), "CHANGE BATTERY");
+        }
+        print_centered(25, 1, line);
         display.setTextColor(true);
         display.setTextSize(1);
         return;
     }
-    if (state != BatteryState::LOW || (now_ms / 1000) % 2 != 0)
+    if (state != BatteryState::WARNING || (now_ms / 1000) % 2 != 0)
     {
         return;
     }

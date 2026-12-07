@@ -42,9 +42,9 @@ void BatteryMonitor::update()
     float raw;
     if (!fresh_voltage(now_ms, &raw))
     {
-        // Nothing to judge by (drives off or not on the bus): no warning, but a cutoff stays
+        // Nothing to judge by (drives off or not on the bus): no warning and no power off, but a stop stays
         m_has_voltage = false;
-        if (m_state != BatteryState::CUTOFF)
+        if (m_state < BatteryState::STOPPED)
         {
             m_state = BatteryState::UNKNOWN;
         }
@@ -56,7 +56,8 @@ void BatteryMonitor::update()
         m_voltage = raw;
         m_has_voltage = true;
         m_above_warning_ms = now_ms;
-        m_above_cutoff_ms = now_ms;
+        m_above_stop_ms = now_ms;
+        m_above_power_off_ms = now_ms;
     }
     else
     {
@@ -64,27 +65,45 @@ void BatteryMonitor::update()
         m_voltage += (raw - m_voltage) * dt_s / (kFilterTau_s + dt_s);
     }
 
-    if (m_state == BatteryState::CUTOFF)
+    switch (m_state)
     {
-        return;  // latched: the voltage rebounds once the load is off
+        case BatteryState::POWER_OFF:
+            return;
+
+        case BatteryState::STOPPED:  // latched: the voltage rebounds once the load is off
+            if (m_voltage >= kPowerOffVoltage)
+            {
+                m_above_power_off_ms = now_ms;
+            }
+            if (now_ms - m_above_power_off_ms >= kPowerOffDelay_ms)
+            {
+                m_state = BatteryState::POWER_OFF;
+                kwarning("Battery %.2f V below %.1f V for %.0f s: power off", m_voltage, kPowerOffVoltage,
+                         kPowerOffDelay_ms / 1000.0f);
+            }
+            return;
+
+        default:
+            break;
     }
 
-    if (m_voltage >= kCutoffVoltage)
+    if (m_voltage >= kStopVoltage)
     {
-        m_above_cutoff_ms = now_ms;
+        m_above_stop_ms = now_ms;
     }
     if (m_voltage >= kWarningVoltage)
     {
         m_above_warning_ms = now_ms;
     }
 
-    if (now_ms - m_above_cutoff_ms >= kCutoffDelay_ms)
+    if (now_ms - m_above_stop_ms >= kStopDelay_ms)
     {
-        m_state = BatteryState::CUTOFF;
-        kwarning("Battery %.2f V below %.1f V for %.0f s: the robot stops until a reset", m_voltage,
-                 kCutoffVoltage, kCutoffDelay_ms / 1000.0f);
+        m_state = BatteryState::STOPPED;
+        m_above_power_off_ms = now_ms;
+        kwarning("Battery %.2f V below %.1f V for %.0f s: the robot stops until a reset", m_voltage, kStopVoltage,
+                 kStopDelay_ms / 1000.0f);
     }
-    else if (m_state == BatteryState::LOW)
+    else if (m_state == BatteryState::WARNING)
     {
         if (m_voltage > kWarningVoltage + kWarningHysteresis)
         {
@@ -93,7 +112,7 @@ void BatteryMonitor::update()
     }
     else if (now_ms - m_above_warning_ms >= kWarningDelay_ms)
     {
-        m_state = BatteryState::LOW;
+        m_state = BatteryState::WARNING;
         kwarning("Battery low: %.2f V", m_voltage);
     }
     else
@@ -109,6 +128,17 @@ bool BatteryMonitor::voltage(float *voltage) const
         return false;
     }
     *voltage = m_voltage;
+    return true;
+}
+
+bool BatteryMonitor::power_off_countdown(uint32_t *remaining_ms) const
+{
+    if (m_state != BatteryState::STOPPED || !m_has_voltage || m_voltage >= kPowerOffVoltage)
+    {
+        return false;
+    }
+    const uint32_t elapsed_ms = m_last_update_ms - m_above_power_off_ms;
+    *remaining_ms = elapsed_ms < kPowerOffDelay_ms ? kPowerOffDelay_ms - elapsed_ms : 0;
     return true;
 }
 

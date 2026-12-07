@@ -104,7 +104,7 @@ struct Robot : RobotSettings, RobotConfig
     float kicker_voltage;  // [V] capacitor target, 0 - don't charge
     uint8_t dribbler_setting;
     bool dribbler_update;
-    // act() has applied the battery cutoff (battery_dev.is_cut_off()): the dribbler is stopped, commands no
+    // act() has applied the battery stop (battery_dev.is_stopped()): the dribbler is stopped, commands no
     // longer keep the robot from going idle
     bool battery_stopped = false;
 

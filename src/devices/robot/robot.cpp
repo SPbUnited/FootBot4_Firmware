@@ -38,7 +38,7 @@ void Robot::update_nonidle_timer()
 {
     if (battery_stopped)
     {
-        return;  // the RPi's commands don't move the robot any more: it goes idle (no torque) 10 s after the cutoff
+        return;  // the RPi's commands don't move the robot any more: it goes idle (no torque) 10 s after the stop
     }
     nonidle_timer = drivers::system_clock::micros();
 }
@@ -354,7 +354,7 @@ void Robot::plan()
         drivers::in_pins[drivers::BUTTON_ADDR_DOWN].read() ||
         drivers::in_pins[drivers::BUTTON_SELECT].read())
     {
-        if (play_mode == PLAY && !battery_dev.is_cut_off())
+        if (play_mode == PLAY && !battery_dev.is_stopped())
         {
             play_mode = TEST;
             test_timer = drivers::system_clock::micros();
@@ -363,7 +363,7 @@ void Robot::plan()
     }
     if (play_mode == TEST)
     {
-        if (battery_dev.is_cut_off())
+        if (battery_dev.is_stopped())
         {
             square_running = false;
         }
@@ -377,7 +377,7 @@ void Robot::plan()
 
 void Robot::act()
 {
-    if (battery_dev.is_cut_off())
+    if (battery_dev.is_stopped())
     {
         // Nothing moves until a reset: the wheels slow down at max_linear_accel as on a stop command, the
         // dribbler stops, the kicker discharges its capacitors. The RPi's commands still arrive, this overrides them
@@ -437,7 +437,9 @@ void Robot::act()
 
     kicker_drv.update();
 
-    if (!drivers::in_pins[drivers::BUTTON_TURN_OFF].read())
+    // The power button, or the battery is flat (released every cycle: powered over the ST-Link, the STM32 stays on)
+    if (!drivers::in_pins[drivers::BUTTON_TURN_OFF].read() ||
+        battery_dev.state() == devices::battery::BatteryState::POWER_OFF)
     {
         drivers::bootstrap_drv.turn_off();
     }
