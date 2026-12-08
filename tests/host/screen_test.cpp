@@ -13,10 +13,18 @@ void click(int pin, bool longPress = false) {
 int main() {
     using namespace devices;
     using namespace drivers;
+    const uint8_t id = robot_dev.robot_id;
+    robot_dev.robot_id = 255;  // after a reset, until the RPi gives the id
     init();
     auto &rows = oled_drv.display.rows;
-    assert(rows[0] == "PLAY MODE" && rows[1] == "ID: 07");
+    assert(rows[0] == "PLAY MODE" && rows[1] == "ID: --");
     unsigned playFrames = oled_drv.frames;
+    advance(1000);
+    assert(oled_drv.frames == playFrames);
+    robot_dev.robot_id = id;  // the first UART frame
+    advance(100);
+    assert(rows[0] == "PLAY MODE" && rows[1] == "ID: 07" && oled_drv.frames == playFrames + 1);
+    playFrames = oled_drv.frames;
     click(BUTTON_SELECT);
     advance(1000);
     assert(oled_drv.frames == playFrames && eeprom::writes == 0 && !robot_dev.locked);

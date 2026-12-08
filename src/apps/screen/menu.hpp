@@ -101,7 +101,7 @@ struct Menu {
                     return Effect::ToPlay;
                 }
                 go(selected == 1 ? Page::Telemetry : selected == 2 ? Page::Settings : selected == 3 ? Page::System : Page::Tests); break;
-            case Page::Settings: editId = id; go(Page::EditId); break;
+            case Page::Settings: editId = id < 16 ? id : 0; go(Page::EditId); break;  // no id yet (255): start at 0
             case Page::EditId:
                 if (editId == id) go(Page::Settings);
                 else { go(Page::Saved); savedAt = now; return Effect::SaveId; }

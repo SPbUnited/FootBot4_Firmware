@@ -22,6 +22,16 @@ uint32_t lastFrame = 0, lastErrors = 0;
 struct Frame { char lines[4][22] = {}; int highlight = -1; bool large = false; } previous;
 using Display = std::remove_reference_t<decltype(devices::oled_drv.display)>;
 bool shownBatteryWarning = false;
+uint8_t shownId = 0;  // the id on the static PLAY frame: a new id from the RPi redraws it
+
+// "07", or "--" until the RPi gives the id (robot_id stays kNoRobotId = 255 after a reset)
+const char *idText(uint8_t id)
+{
+    static char text[3];
+    if (id > 15) return "--";
+    std::snprintf(text, sizeof(text), "%02u", id);
+    return text;
+}
 
 void printCentered(Display &d, int y, uint8_t scale, const char *text)
 {
@@ -364,7 +374,7 @@ Frame render(uint32_t now) {
                 std::snprintf(f.lines[3], 22, "Last TX: --");
             break;
         }
-        std::snprintf(f.lines[0], 22, "ID:%02u %s %s", r.robot_id, r.play_mode == devices::robot::PLAY ? "PLAY" : "TEST", view == 1 ? "VEL" : view == 2 ? "KICK" : "POS");
+        std::snprintf(f.lines[0], 22, "ID:%s %s %s", idText(r.robot_id), r.play_mode == devices::robot::PLAY ? "PLAY" : "TEST", view == 1 ? "VEL" : view == 2 ? "KICK" : "POS");
         if (view == 1) {
             field(f, 1, "Vx:", r.vel_global_current.x);
             field(f, 2, "Vy:", r.vel_global_current.y);
@@ -416,7 +426,8 @@ bool submitPlayFrame(unsigned wave)
 
     Frame frame;
     std::snprintf(frame.lines[0], 22, "PLAY MODE");
-    std::snprintf(frame.lines[1], 22, "ID: %02u", devices::robot_dev.robot_id);
+    const uint8_t id = devices::robot_dev.robot_id;
+    std::snprintf(frame.lines[1], 22, "ID: %s", idText(id));
     draw(frame);
     devices::oled::drawRobotIcon(oled.display);
     devices::oled::drawWave(oled.display, 0, wave * (devices::oled::waveWidth - 4) / devices::oled::waveFrames, 15, 5);
@@ -426,6 +437,7 @@ bool submitPlayFrame(unsigned wave)
     if (!oled.submit())
         return false;
     shownBatteryWarning = warning;
+    shownId = id;
     return true;
 }
 
@@ -494,7 +506,9 @@ void update() {
         const unsigned wave = held > 1000 ?
             ((held - 1000) * devices::oled::waveFrames + devices::oled::waveDurationMs - 1) /
             devices::oled::waveDurationMs : 0;
-        if ((wave != shownWave || (wave == 0 && batteryWarningShown(now) != shownBatteryWarning)) &&
+        const bool stale = wave == 0 &&
+            (batteryWarningShown(now) != shownBatteryWarning || devices::robot_dev.robot_id != shownId);
+        if ((wave != shownWave || stale) &&
             uint32_t(now - lastFrame) >= 100) {
             lastFrame = now;
             if (submitPlayFrame(wave)) shownWave = wave;
