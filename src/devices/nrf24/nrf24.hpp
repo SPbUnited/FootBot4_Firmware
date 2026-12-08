@@ -14,7 +14,7 @@ namespace devices::nrf24
 struct Nrf24RecvConfig
 {
     drivers::spi::SPIDriver &spi_instance;
-    drivers::gpio::GPIOOutputDriver &dts_led;
+    // drivers::gpio::GPIOOutputDriver &dts_led;
     devices::nrfm_decoder::NRFMDecoder &nrfm_decoder;
 };
 
@@ -101,6 +101,7 @@ class Nrf24Recv : public Nrf24RecvConfig
     bool init();
     void recv_irq();
     int fetch();
+    void discard_pending();
     void send(uint8_t checker, uint8_t id);
 
     static int8_t u8Toi8(uint8_t x);

@@ -1,4 +1,6 @@
 #include "bldc.hpp"
+#include <cstring>
+#include "devices/device_manager.hpp"
 
 #include <cstring>
 
@@ -6,14 +8,16 @@
 #include "kernel/kernel.hpp"
 #include "vt_linalg"
 
+
 extern "C"
 {
+    volatile bool can_drive_connected[4] = {};
     volatile float can_battery_voltage = 0.0f;
     volatile float can_drive_voltage[4] = {};
     volatile float can_drive_velocity[4] = {};
     volatile float can_drive_position[4] = {};
-    volatile float can_driver_pcb_temperature[4] = {};
-    volatile float can_motor_temperature[4] = {};
+    volatile float can_driver_pcb_temperature[4] = {NAN, NAN, NAN, NAN};
+    volatile float can_motor_temperature[4] = {NAN, NAN, NAN, NAN};
     volatile uint32_t can_drive_status_ms[4][3] = {};
     volatile uint32_t bldc_monitor_target_tx_attempts = 0;
     volatile uint32_t bldc_monitor_target_tx_successes = 0;
@@ -25,6 +29,7 @@ extern "C"
 
 namespace devices::bldc
 {
+constexpr uint32_t feedback_timeout_ms = 3000;
 
 uint8_t BldcsDriver::init()
 {
@@ -40,6 +45,7 @@ uint8_t BldcsDriver::init()
     {
         broadcastNextSetting(true);
         pollFeedback();
+        updateDriveLeds();
         const uint32_t now_ms = HAL_GetTick();
         if (now_ms - last_progress_ms >= 100U)
         {
@@ -137,7 +143,27 @@ void BldcsDriver::setDriveSettings(bool is_verbose, bool is_idle)
 bool BldcsDriver::motorWrite(uint8_t motor_addr, uint8_t register_addr, const uint8_t *data,
                              uint8_t len)
 {
-    uint32_t id = (static_cast<uint32_t>(motor_addr & 0x0F) << 7) | (register_addr & 0x7F);
+    uint8_t stopped[8] = {};
+    const bool target = register_addr == MULTI_TARGET_W || register_addr == TARGET_RW;
+    if (devices::battery_dev.is_stopped() && target) {
+        // Battery stop: every velocity target goes out as zero; settings (the idle current limit) still pass
+        if (len > sizeof(stopped)) return false;
+        data = stopped;
+    } else if (devices::robot_dev.control_locked()) {
+        if (register_addr != MULTI_TARGET_W && register_addr != TARGET_RW) return false;
+        if (motor_addr == 7 && register_addr == TARGET_RW && len == sizeof(float)) {
+            const float speed = devices::robot_dev.test_dribbler *
+                                devices::robot_dev.dribbler_setting_to_vel;
+            std::memcpy(stopped, &speed, sizeof(speed));
+        }
+        if (len > sizeof(stopped)) return false;
+        if (motor_addr == 0 && register_addr == MULTI_TARGET_W && len == sizeof(stopped) &&
+            devices::robot_dev.direction_test >= 0) {
+            std::memcpy(stopped, data, len);
+        }
+        data = stopped;
+    }
+    const uint32_t id = (static_cast<uint32_t>(motor_addr & 0x0F) << 7) | (register_addr & 0x7F);
     return can->write(id, data, len);
 }
 
@@ -146,8 +172,10 @@ void BldcsDriver::setDriveRegisterFloat(uint8_t register_addr, float value)
     motorWrite(0, register_addr, reinterpret_cast<const uint8_t *>(&value), 4);
 }
 
-void BldcsDriver::setDriveVel(BldcsVec vel)
+void BldcsDriver::setDriveVel(BldcsVec vel, bool direction_test)
 {
+    if (devices::battery_dev.is_stopped() || (devices::robot_dev.control_locked() && !direction_test))
+        vel = {{0, 0, 0, 0}};
     uint8_t payload[8] = {0};
 
     for (size_t i = 0; i < 4; i++)
@@ -159,7 +187,7 @@ void BldcsDriver::setDriveVel(BldcsVec vel)
     }
 
     ++bldc_monitor_target_tx_attempts;
-    if (motorWrite(0, MULTI_TARGET_W, payload, 8))
+    if (motorWrite(0, MULTI_TARGET_W, payload, sizeof(payload)))
     {
         ++bldc_monitor_target_tx_successes;
     }
@@ -177,6 +205,8 @@ void BldcsDriver::pollFeedback()
     uint32_t response_id;
     uint8_t response[8];
     uint8_t response_len;
+    const uint32_t now = HAL_GetTick();
+
 
     for (uint8_t frames_read = 0;
          frames_read < 8 && can->read(&response_id, response, &response_len); frames_read++)
@@ -187,7 +217,6 @@ void BldcsDriver::pollFeedback()
         {
             continue;
         }
-
         const uint8_t offset = motor_addr - 1;
         if (register_addr == SUPPLY_VOLTAGE_R && response_len == sizeof(float))
         {
@@ -223,11 +252,33 @@ void BldcsDriver::pollFeedback()
                 can_drive_status_ms[offset][2] = HAL_GetTick();
             }
         }
+        else
+        {
+            continue;
+        }
+        last_feedback_ms[offset] = now;
+        can_drive_connected[offset] = true;
     }
     bldc_monitor_feedback_mask = position_feedback_mask;
     for (uint8_t drive = 0; drive < 4; ++drive)
     {
+        if (now - last_feedback_ms[drive] >= feedback_timeout_ms)
+            can_drive_connected[drive] = false;
         bldc_monitor_drive_feedback[drive] = (position_feedback_mask >> drive) & 1U;
+    }
+}
+
+void BldcsDriver::updateDriveLeds()
+{
+    constexpr uint32_t flash_ms = 100;
+    constexpr uint32_t cycle_ms = 5 * flash_ms + 1000;
+    const uint32_t phase = HAL_GetTick() % cycle_ms;
+    const bool flash_on = phase < 5 * flash_ms && (phase / flash_ms) % 2 == 0;
+    for (unsigned drive = 0; drive < 4; ++drive)
+    {
+        const bool hot = can_motor_temperature[drive] > drivers::gpio::drive_overheat_c ||
+                         can_driver_pcb_temperature[drive] > drivers::gpio::drive_overheat_c;
+        drivers::out_pins[feedback_leds[drive]].write(can_drive_connected[drive] && (!hot || flash_on));
     }
 }
 
@@ -268,8 +319,9 @@ bool BldcsDriver::getDrivePosition(BldcsVec *position, uint8_t *received_mask)
     return true;
 }
 
-void BldcsDriver::setDribblerVel(float vel)
+bool BldcsDriver::setDribblerVel(float vel)
 {
+    if (devices::battery_dev.is_stopped()) vel = 0.0f;
     kdebug("setDribblerVel: %f", vel);
 
     union
@@ -278,7 +330,10 @@ void BldcsDriver::setDribblerVel(float vel)
         uint8_t buffer[4];
     } target_speed;
     target_speed.value = vel;
-    motorWrite(7, TARGET_RW, target_speed.buffer, 4);
+    
+    drivers::out_pins[drivers::LED_DRV5].write(true);
+
+    return motorWrite(7, TARGET_RW, target_speed.buffer, 4);
 }
 
 void BldcsDriver::getDribblerVel(float *vel)

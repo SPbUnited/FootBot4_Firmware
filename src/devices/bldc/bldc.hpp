@@ -1,9 +1,11 @@
 #pragma once
 
 #include "drivers/can/can.hpp"
+#include "drivers/driver_manager.hpp"
 
 /** Latest CAN-reported motor supply voltage, in volts. */
 extern "C" volatile float can_battery_voltage;
+extern "C" volatile bool can_drive_connected[4];
 /** Latest CAN telemetry from each drive; temperature values are in degrees Celsius. */
 extern "C" volatile float can_drive_voltage[4];
 extern "C" volatile float can_drive_velocity[4];
@@ -135,6 +137,7 @@ struct BldcsConfig
     // output limit to it), lowered while the robot is idle; NaN: the drive's own (1.3 A)
     float drive_current_limit;
     float drive_current_limit_idle;
+    drivers::GPIO_OUT feedback_leds[4];  // lit while the drive answers, blinking when it overheats
 };
 
 class BldcsDriver : public BldcsConfig
@@ -143,6 +146,7 @@ class BldcsDriver : public BldcsConfig
     BldcsVec current;
     BldcsVec current_vel;
     BldcsVec current_pos;
+    uint32_t last_feedback_ms[4] = {};
     uint8_t position_feedback_mask = 0;
 
     BldcsVec target_vel;
@@ -159,14 +163,15 @@ class BldcsDriver : public BldcsConfig
     bool setMonitorSettings();
     void broadcastNextSetting(bool is_idle);
 
-    void setDriveVel(BldcsVec vel);
+    void setDriveVel(BldcsVec vel, bool direction_test = false);
     void getDriveVel(BldcsVec *vel);
     /** Gets shaft positions after fresh feedback from all four drives. */
     bool getDrivePosition(BldcsVec *position, uint8_t *received_mask);
     void pollFeedback();
+    void updateDriveLeds();
     bool getFeedback(BldcsVec *velocity, BldcsVec *angle, uint8_t *received_mask);
 
-    void setDribblerVel(float vel);
+    bool setDribblerVel(float vel);
     void getDribblerVel(float *vel);
 
     void setDriveRegisterFloat(uint8_t register_addr, float value);

@@ -1,22 +1,104 @@
 #include "screen.hpp"
-
+#include "devices/oled/robot_icon.hpp"
+#include "devices/oled/wave.hpp"
+#include "menu.hpp"
+#include "devices/device_manager.hpp"
+#include "kernel/kernel.hpp"
 #include <cstdio>
 #include <cstring>
+#include <cmath>
+#include <type_traits>
 
-#include "apps/mainloop/mainloop.hpp"
-#include "devices/device_manager.hpp"
-#include "drivers/driver_manager.hpp"
-#include "drivers/system_clock/system_clock.hpp"
-#include "kernel/kernel.hpp"
-#include "math.hpp"
+namespace apps::screen {
+namespace {
+Menu menu;
+Button up, down, select;
+Button testEntry[3];
+bool waitForRelease = false;
+bool playFramePending = false;
+unsigned shownWave = 0;
+bool shellView = false, validFrame = false;
+uint32_t lastFrame = 0, lastErrors = 0;
+struct Frame { char lines[4][22] = {}; int highlight = -1; bool large = false; } previous;
+using Display = std::remove_reference_t<decltype(devices::oled_drv.display)>;
+bool shownBatteryWarning = false;
 
-#define display devices::oled_drv.display
-
-namespace apps::screen
+void printCentered(Display &d, int y, uint8_t scale, const char *text)
 {
+    const int width = static_cast<int>(std::strlen(text)) * 6 * scale - scale;
+    d.setTextSize(scale);
+    d.setCursor((128 - width) / 2, y);
+    d.print(text);
+}
 
-namespace
+// Battery stop (and power off, seen only while the latch still holds): the whole screen, blinking inverted
+void drawBatteryStop(Display &d, uint32_t now)
 {
+    using devices::battery::BatteryState;
+    const bool isOff = devices::battery_dev.state() == BatteryState::POWER_OFF;
+    const bool inverted = (now / 500) % 2 == 0;
+    float voltage = 0;
+    const bool hasVoltage = devices::battery_dev.voltage(&voltage);
+    uint32_t powerOffMs = 0;
+    const bool counting = devices::battery_dev.power_off_countdown(&powerOffMs);
+    char line[24];
+    d.fill(inverted);
+    d.setTextColor(!inverted);
+    printCentered(d, 1, 2, "LOW BAT");
+    if (hasVoltage)
+        std::snprintf(line, sizeof(line), "%s  %.1f V", isOff ? "OFF" : "STOPPED", voltage);
+    else
+        std::snprintf(line, sizeof(line), "%s", isOff ? "OFF" : "STOPPED");
+    printCentered(d, 16, 1, line);
+    if (isOff)
+        std::snprintf(line, sizeof(line), "POWER OFF");
+    else if (counting)
+        std::snprintf(line, sizeof(line), "POWER OFF IN %lu s", static_cast<unsigned long>((powerOffMs + 999) / 1000));
+    else
+        std::snprintf(line, sizeof(line), "CHANGE BATTERY");
+    printCentered(d, 24, 1, line);
+    d.setTextColor(true);
+    d.setTextSize(1);
+}
+
+// Battery warning on the play screen: an inverted bar under the id, left of the robot icon
+void drawBatteryWarning(Display &d)
+{
+    float voltage = 0;
+    char line[24];
+    d.rectFill(0, 16, 96, 16, true);
+    d.setTextColor(false);
+    d.setTextSize(1);
+    d.setCursor(2, 16);
+    d.print("LOW BATTERY");
+    if (devices::battery_dev.voltage(&voltage))
+    {
+        std::snprintf(line, sizeof(line), "%.1f V", voltage);
+        d.setCursor(2, 24);
+        d.print(line);
+    }
+    d.setTextColor(true);
+}
+
+bool batteryWarningShown(uint32_t now)
+{
+    return devices::battery_dev.state() == devices::battery::BatteryState::WARNING && (now / 1000) % 2 == 0;
+}
+
+void number(char *out, size_t size, double value, unsigned width, unsigned precision) {
+    int n = std::snprintf(out, size, "%.*f", precision, value);
+    if (!std::isfinite(value) || n < 0 || unsigned(n) > width) std::snprintf(out, size, "---");
+}
+void field(Frame &f, int row, const char *label, double value) {
+    char buf[32]; number(buf, sizeof(buf), value, 12, 3);
+    std::snprintf(f.lines[row], 22, "%s %s", label, buf);
+}
+void list(Frame &f, const char *title, const char *const *items, int count) {
+    std::snprintf(f.lines[0], 22, "%s %d/%d", title, menu.selected + 1, count);
+    for (int row = 0; row < 3 && menu.first + row < count; ++row)
+        std::snprintf(f.lines[row + 1], 22, "%s", items[menu.first + row]);
+    f.highlight = menu.selected - menu.first + 1;
+}
 struct BootStatus
 {
     BootState state = BootState::PENDING;
@@ -24,14 +106,6 @@ struct BootStatus
 };
 
 BootStatus boot_status[static_cast<size_t>(BootComponent::COUNT)];
-bool display_ready = false;
-bool boot_report_active = false;
-bool boot_complete = false;
-uint32_t boot_report_started = 0;
-constexpr uint32_t report_duration_us = 5000000;
-constexpr uint8_t boot_page_count = 5;
-uint8_t current_boot_page = 0;
-
 uint8_t drive_count()
 {
     uint8_t count = 0;
@@ -93,7 +167,7 @@ uint8_t warning_count()
     for (const BootStatus &status : boot_status)
     {
         if (status.state == BootState::WARNING || status.state == BootState::FAILED ||
-            (boot_complete && status.state == BootState::PENDING))
+            status.state == BootState::PENDING)
         {
             warnings++;
         }
@@ -101,403 +175,392 @@ uint8_t warning_count()
     return warnings;
 }
 
-void render_boot_page(uint8_t page, uint32_t elapsed)
+void render_boot_page(Frame &frame, int page)
 {
-    if (!display_ready)
-    {
-        return;
-    }
-
-    display.clear();
-    display.setCursor(0, 0);
-    display.setTextSize(1);
     if (page == 0)
     {
-        display.printf("BOOT %s WARN:%u\n", boot_complete ? "DONE" : "RUN", warning_count());
-        display.printf("DRIVES %u/4 IMU %s\n", drive_count(), state_text(BootComponent::IMU));
-        display.printf("OLED %s NRF %s\n", state_text(BootComponent::OLED),
+        std::snprintf(frame.lines[0], sizeof(frame.lines[0]), "BOOT 1/5 WARN:%u", warning_count());
+        std::snprintf(frame.lines[1], sizeof(frame.lines[1]), "DRIVES %u/4 IMU %s", drive_count(), state_text(BootComponent::IMU));
+        std::snprintf(frame.lines[2], sizeof(frame.lines[2]), "OLED %s NRF %s", state_text(BootComponent::OLED),
                        state_text(BootComponent::RADIO));
-        display.printf("CAN %s  I2C %s\n", state_text(BootComponent::CAN),
+        std::snprintf(frame.lines[3], sizeof(frame.lines[3]), "CAN %s  I2C %s", state_text(BootComponent::CAN),
                        state_text(BootComponent::I2C));
     }
     else if (page == 1)
     {
-        display.printf("MCU PERIPHERALS\n");
-        display.printf("U1 %s U4 %s\n", state_text(BootComponent::IMU_UART),
+        std::snprintf(frame.lines[0], sizeof(frame.lines[0]), "MCU PERIPHERALS 2/5");
+        std::snprintf(frame.lines[1], sizeof(frame.lines[1]), "U1 %s U4 %s", state_text(BootComponent::IMU_UART),
                        state_text(BootComponent::LOG_UART));
-        display.printf("SPI %s  ADC %s\n", state_text(BootComponent::SPI),
+        std::snprintf(frame.lines[2], sizeof(frame.lines[2]), "SPI %s  ADC %s", state_text(BootComponent::SPI),
                        state_text(BootComponent::ANALOG_INPUT));
-        display.printf("GPIO %s\n", state_text(BootComponent::GPIO));
+        std::snprintf(frame.lines[3], sizeof(frame.lines[3]), "GPIO %s", state_text(BootComponent::GPIO));
     }
     else if (page == 2)
     {
-        display.printf("ROBOT SUBSYSTEMS\n");
-        display.printf("KICKER %s\n", state_text(BootComponent::KICKER));
-        display.printf("CHASSIS %s\n", state_text(BootComponent::CHASSIS));
-        display.printf("ODOMETER %s\n", state_text(BootComponent::ODOMETER));
+        std::snprintf(frame.lines[0], sizeof(frame.lines[0]), "ROBOT SUBSYSTEMS 3/5");
+        std::snprintf(frame.lines[1], sizeof(frame.lines[1]), "KICKER %s", state_text(BootComponent::KICKER));
+        std::snprintf(frame.lines[2], sizeof(frame.lines[2]), "CHASSIS %s", state_text(BootComponent::CHASSIS));
+        std::snprintf(frame.lines[3], sizeof(frame.lines[3]), "ODOMETER %s", state_text(BootComponent::ODOMETER));
     }
     else if (page == 3)
     {
-        display.printf("BUS ERRORS\n");
-        display.printf(
-            "CAN %s %s\n", state_text(BootComponent::CAN),
+        std::snprintf(frame.lines[0], sizeof(frame.lines[0]), "BUS ERRORS 4/5");
+        std::snprintf(frame.lines[1], sizeof(frame.lines[1]), "CAN %s %s", state_text(BootComponent::CAN),
             boot_status[static_cast<size_t>(BootComponent::CAN)].state == BootState::FAILED
                 ? "HAL/filter/RX"
                 : "");
-        display.printf(
-            "I2C %s %s\n", state_text(BootComponent::I2C),
+        std::snprintf(frame.lines[2], sizeof(frame.lines[2]), "I2C %s %s", state_text(BootComponent::I2C),
             boot_status[static_cast<size_t>(BootComponent::I2C)].state == BootState::FAILED
                 ? "HAL init"
                 : "");
-        display.printf("SPI %s U1 %s\n", state_text(BootComponent::SPI),
+        std::snprintf(frame.lines[3], sizeof(frame.lines[3]), "SPI %s U1 %s", state_text(BootComponent::SPI),
                        state_text(BootComponent::IMU_UART));
     }
     else
     {
-        display.printf("DEVICE ERRORS\n");
+        std::snprintf(frame.lines[0], sizeof(frame.lines[0]), "DEVICE ERRORS 5/5");
         BootState imu_state = boot_status[static_cast<size_t>(BootComponent::IMU)].state;
         uint8_t imu_detail = boot_status[static_cast<size_t>(BootComponent::IMU)].detail;
         const char *imu_error = imu_detail == 1   ? "UART1 init"
-                                : imu_detail == 2 ? "no UART reply"
-                                : imu_detail == 3 ? "config/mode fail"
+                                : imu_detail == 2 ? "no reply"
+                                : imu_detail == 3 ? "config/mode"
                                                   : "";
-        display.printf("IMU %s %s\n", state_text(BootComponent::IMU),
+        std::snprintf(frame.lines[1], sizeof(frame.lines[1]), "IMU %s %.12s", state_text(BootComponent::IMU),
                        imu_state == BootState::FAILED ? imu_error : "");
         uint8_t mask = boot_status[static_cast<size_t>(BootComponent::DRIVES)].detail;
-        display.printf("DRIVES %u/4 mask:%X\n", drive_count(), mask);
+        std::snprintf(frame.lines[2], sizeof(frame.lines[2]), "DRIVES %u/4 mask:%X", drive_count(), mask);
         if (drive_count() < 4)
         {
             char missing_ids[24];
             format_missing_drive_ids(mask, missing_ids);
-            display.printf("%s\n", missing_ids);
+            std::snprintf(frame.lines[3], sizeof(frame.lines[3]), "%s", missing_ids);
         }
         else
         {
-            display.printf("NRF %s ADC %s\n", state_text(BootComponent::RADIO),
+            std::snprintf(frame.lines[3], sizeof(frame.lines[3]), "NRF %s ADC %s", state_text(BootComponent::RADIO),
                            state_text(BootComponent::ANALOG_INPUT));
         }
     }
 
-    display.setCursor(108, 0);
-    display.printf("%u/%u", page + 1, boot_page_count);
-    uint32_t remaining = elapsed >= report_duration_us ? 0 : report_duration_us - elapsed;
-    int bar_width = static_cast<int>((remaining * 12U) / report_duration_us);
-    display.rect(114, 25, 13, 7, true);
-    display.rectFill(115, 26, bar_width, 5, true);
-    display.flush();
-}
-// Text of the given scale centered horizontally; the 5x7 font advances 6 px per character
-void print_centered(int y, uint8_t scale, const char *text)
-{
-    const int width = static_cast<int>(strlen(text)) * 6 * scale - scale;
-    display.setTextSize(scale);
-    display.setCursor((128 - width) / 2, y);
-    display.printf("%s", text);
 }
 
-// Low battery over the main screen, blinking so that it is seen from across the field: the warning takes the
-// right column every other second (the id stays), the stop and the power off take the whole screen
-void draw_battery_warning(int right_x)
+Frame render(uint32_t now) {
+    Frame f;
+    auto &r = devices::robot_dev;
+    static const char *root[] = {"TO PLAY MODE", "Telemetry", "Settings", "System", "Tests"};
+    static const char *settings[] = {"Robot ID"};
+    static const char *system[] = {"Firmware version", "Reboot"};
+    static const char *reboot[] = {"Cancel", "Reboot"};
+    switch (menu.page) {
+    case Page::Root: list(f, "MENU", root, 5); break;
+    case Page::Tests: {
+        const char *items[] = {"Dribbler", "Kicker", "Direction"};
+        list(f, "TESTS", items, 3);
+        break;
+    }
+    case Page::Square: {
+        using SquareStatus = devices::robot::Robot::SquareStatus;
+        const char *status = "Done";
+        switch (r.square_status) {
+        case SquareStatus::Idle: status = "Ready"; break;
+        case SquareStatus::Running: status = "Running"; break;
+        case SquareStatus::Done: break;
+        case SquareStatus::NoImu: status = "IMU unavailable"; break;
+        case SquareStatus::NoFeedback: status = "No wheel feedback"; break;
+        case SquareStatus::Timeout: status = "Test timed out"; break;
+        }
+        std::snprintf(f.lines[0], 22, "SQUARE 4 x 25 cm");
+        std::snprintf(f.lines[1], 22, "%s", status);
+        if (r.square_status == SquareStatus::Running)
+            std::snprintf(f.lines[2], 22, "Sides done: %u/4", r.square_side);
+        else
+            std::snprintf(f.lines[2], 22, "OK:start");
+        std::snprintf(f.lines[3], 22, "HOLD:back");
+        break;
+    }
+    case Page::Direction: {
+        char angle[22];
+        std::snprintf(angle, sizeof(angle), "Set angle: %d deg", int(menu.direction));
+        const char *items[] = {angle, menu.driving ? "Stop motors" : "Start motors"};
+        list(f, "DIRECTION 10%", items, 2);
+        break;
+    }
+    case Page::Angle:
+        std::snprintf(f.lines[0], 22, "DIRECTION ANGLE");
+        std::snprintf(f.lines[1], 22, "Angle: %d deg", int(menu.draftAngle));
+        std::snprintf(f.lines[3], 22, "OK:set HOLD:back");
+        break;
+    case Page::Dribbler: {
+        char speed[22], value[16];
+        number(value, sizeof(value), menu.speed * r.dribbler_setting_to_vel, 9, 1);
+        std::snprintf(speed, sizeof(speed), "Set speed: %s", value);
+        const char *items[] = {speed, menu.spinning ? "Stop dribbler" : "Start dribbler"};
+        list(f, "DRIBBLER", items, 2);
+        break;
+    }
+    case Page::Kicker: {
+        char voltage[22];
+        std::snprintf(voltage, sizeof(voltage), "Set voltage: %.1fV",
+                      devices::kicker::voltageForLevel(menu.voltage));
+        const char *items[] = {voltage, "Chip Kick", "Straight Kick"};
+        list(f, "KICKER", items, 3);
+        break;
+    }
+    case Page::Speed:
+        std::snprintf(f.lines[0], 22, "DRIBBLER SPEED");
+        field(f, 1, "Speed:", menu.draft * r.dribbler_setting_to_vel);
+        std::snprintf(f.lines[3], 22, "OK:set HOLD:back");
+        break;
+    case Page::Voltage:
+        std::snprintf(f.lines[0], 22, "KICKER VOLTAGE");
+        std::snprintf(f.lines[1], 22, "Set: %.1f V", devices::kicker::voltageForLevel(menu.draft));
+        field(f, 2, "Actual:", devices::kicker_drv.actual_voltage);
+        std::snprintf(f.lines[3], 22, "OK:set HOLD:back");
+        break;
+    case Page::Settings: list(f, "SETTINGS", settings, 1); break;
+    case Page::System: list(f, "SYSTEM", system, 2); break;
+    case Page::BootPage: render_boot_page(f, menu.selected); break;
+    case Page::Reboot: list(f, "REBOOT?", reboot, 2); break;
+    case Page::EditId:
+        std::snprintf(f.lines[0], 22, "ROBOT ID");
+        std::snprintf(f.lines[1], 22, "%02u", menu.editId);
+        std::snprintf(f.lines[3], 22, "OK:save HOLD:back"); f.large = true; break;
+    case Page::Saved: std::snprintf(f.lines[1], 22, "Saved"); break;
+    case Page::Version: {
+        std::snprintf(f.lines[0], 22, "FIRMWARE");
+        const char *version = FIRMWARE_VERSION;
+        size_t length = std::strlen(version), offset = 0;
+        if (length > 21) {
+            size_t travel = length - 21, phase = (now / 300) % (2 * travel + 8);
+            offset = phase < 4 ? 0 : phase < travel + 4 ? phase - 4 : phase < travel + 8 ? travel : 2 * travel + 8 - phase;
+        }
+        std::snprintf(f.lines[1], 22, "%.21s", version + offset);
+        std::snprintf(f.lines[3], 22, "HOLD:back"); break;
+    }
+    case Page::Home:
+    case Page::Telemetry: {
+        int view = menu.page == Page::Home ? menu.home : menu.telemetry;
+        if (view >= 4) {
+            const int drive = view - 4;
+            const bool connected = can_drive_connected[drive];
+            char board[8], motor[8];
+            number(board, sizeof(board), connected ? can_driver_pcb_temperature[drive] : NAN, 6, 1);
+            number(motor, sizeof(motor), connected ? can_motor_temperature[drive] : NAN, 6, 1);
+            std::snprintf(f.lines[0], 22, "Drive %d", drive + 1);
+            std::snprintf(f.lines[1], 22, "Board: %s C", board);
+            std::snprintf(f.lines[2], 22, "Motor: %s C", motor);
+            std::snprintf(f.lines[3], 22, "CAN feedback: %s", connected ? "YES" : "NO");
+            break;
+        }
+        if (view == 3) {
+            const auto &tx = devices::nrf_feedback.txStats();
+            std::snprintf(f.lines[0], 22, "Feedback TX");
+            std::snprintf(f.lines[1], 22, "Radio: %s", tx.ready ? "READY" : "OFFLINE");
+            std::snprintf(f.lines[2], 22, "Sent: %lu", static_cast<unsigned long>(tx.completed));
+            if (tx.completed)
+                std::snprintf(f.lines[3], 22, "Last TX: %lus ago",
+                              static_cast<unsigned long>((now - tx.lastCompletedMs) / 1000));
+            else
+                std::snprintf(f.lines[3], 22, "Last TX: --");
+            break;
+        }
+        std::snprintf(f.lines[0], 22, "ID:%02u %s %s", r.robot_id, r.play_mode == devices::robot::PLAY ? "PLAY" : "TEST", view == 1 ? "VEL" : view == 2 ? "KICK" : "POS");
+        if (view == 1) {
+            field(f, 1, "Vx:", r.vel_global_current.x);
+            field(f, 2, "Vy:", r.vel_global_current.y);
+            field(f, 3, "W:", r.vel_global_current.theta);
+        } else if (view == 2) {
+            float voltage = NAN;
+            devices::battery_dev.voltage(&voltage);  // filtered median of the drives; NaN: none reports
+            char battery[8];
+            number(battery, sizeof(battery), voltage, 6, 2);
+            using devices::battery::BatteryState;
+            const auto state = devices::battery_dev.state();
+            std::snprintf(f.lines[1], 22, "Battery: %s V%s", battery,
+                          state == BatteryState::WARNING ? " LOW" : state >= BatteryState::STOPPED ? " STOP" : "");
+            field(f, 2, "Kicker (V):", devices::kicker_drv.actual_voltage);
+            std::snprintf(f.lines[3], 22, "Deep:%s Front:%s",
+                          devices::kicker_drv.read_deep() ? "YES" : "NO",
+                          devices::kicker_drv.read_front() ? "YES" : "NO");
+        } else {
+            field(f, 1, "X:", r.pos_global_current.x);
+            field(f, 2, "Y:", r.pos_global_current.y);
+            char angle[32], voltage[32];
+            number(angle, sizeof(angle), r.pos_global_current.theta, 7, 2);
+            number(voltage, sizeof(voltage), devices::kicker_drv.actual_voltage, 6, 1);
+            std::snprintf(f.lines[3], 22, "A:%s V:%s", angle, voltage);
+        }
+        break;
+    }
+    }
+    return f;
+}
+void draw(const Frame &f) {
+    auto &d = devices::oled_drv.display;
+    d.clear();
+    for (int row = 0; row < 4; ++row) {
+        if (f.large && row == 2) continue;
+        bool selected = f.highlight == row;
+        if (selected) d.rectFill(0, row * 8, 128, 8, true);
+        d.setTextColor(!selected);
+        d.setTextSize(f.large && row == 1 ? 2 : 1);
+        d.setCursor(f.large && row == 1 ? 52 : 0, row * 8);
+        d.print(f.lines[row]);
+    }
+    d.setTextSize(1); d.setTextColor(true);
+}
+bool submitPlayFrame(unsigned wave)
 {
-    using devices::battery::BatteryState;
-    const BatteryState state = devices::battery_dev.state();
-    float voltage = 0;
-    const bool has_voltage = devices::battery_dev.voltage(&voltage);
-    const uint32_t now_ms = HAL_GetTick();
+    auto &oled = devices::oled_drv;
+    if (!oled.ready()) return false;
 
-    if (state == BatteryState::STOPPED || state == BatteryState::POWER_OFF)
-    {
-        const bool inverted = (now_ms / 500) % 2 == 0;
-        const bool is_off = state == BatteryState::POWER_OFF;  // seen only when the latch keeps the power on
-        uint32_t power_off_ms = 0;
-        const bool counting = devices::battery_dev.power_off_countdown(&power_off_ms);
-        char line[24];
-        display.fill(inverted);
-        display.setTextColor(!inverted);
-        print_centered(1, 2, "LOW BAT");
-        if (has_voltage)
-        {
-            snprintf(line, sizeof(line), "%s  %.1f V", is_off ? "OFF" : "STOPPED", voltage);
-        }
-        else
-        {
-            snprintf(line, sizeof(line), "%s", is_off ? "OFF" : "STOPPED");
-        }
-        print_centered(17, 1, line);
-        if (is_off)
-        {
-            snprintf(line, sizeof(line), "POWER OFF");
-        }
-        else if (counting)
-        {
-            snprintf(line, sizeof(line), "POWER OFF IN %lu s", (power_off_ms + 999) / 1000);
-        }
-        else
-        {
-            snprintf(line, sizeof(line), "CHANGE BATTERY");
-        }
-        print_centered(25, 1, line);
-        display.setTextColor(true);
-        display.setTextSize(1);
+    Frame frame;
+    std::snprintf(frame.lines[0], 22, "PLAY MODE");
+    std::snprintf(frame.lines[1], 22, "ID: %02u", devices::robot_dev.robot_id);
+    draw(frame);
+    devices::oled::drawRobotIcon(oled.display);
+    devices::oled::drawWave(oled.display, 0, wave * (devices::oled::waveWidth - 4) / devices::oled::waveFrames, 15, 5);
+    const bool warning = wave == 0 && batteryWarningShown(HAL_GetTick());
+    if (warning)
+        drawBatteryWarning(oled.display);
+    if (!oled.submit())
+        return false;
+    shownBatteryWarning = warning;
+    return true;
+}
+
+}
+void init() {
+    menu = {}; up = {}; down = {}; select = {};
+    validFrame = shellView = false;
+    for (auto &button : testEntry) button = {};
+    waitForRelease = false;
+    shownWave = 0;
+    playFramePending = devices::robot_dev.play_mode == devices::robot::PLAY;
+    lastFrame = HAL_GetTick() - 100;
+    update();
+}
+void suspendForShell() { shellView = true; validFrame = false; }
+void update() {
+    uint32_t now = HAL_GetTick();
+    if (devices::battery_dev.is_stopped()) {
+        // Latched until a reset: the menu is gone, the screen blinks the stop (BldcsDriver and Robot::act
+        // keep everything still)
+        auto &oled = devices::oled_drv;
+        if (!oled.ready() || uint32_t(now - lastFrame) < 250) return;
+        lastFrame = now;
+        validFrame = false;
+        drawBatteryStop(oled.display, now);
+        oled.submit();
         return;
     }
-    if (state != BatteryState::WARNING || (now_ms / 1000) % 2 != 0)
-    {
+    if (playFramePending) {
+        if (uint32_t(now - lastFrame) < 100) return;
+        lastFrame = now;
+        if (submitPlayFrame(0)) {
+            shownWave = 0;
+            playFramePending = false;
+            validFrame = false;
+            devices::robot_dev.play_mode = devices::robot::PLAY;
+        }
         return;
     }
-
-    display.rectFill(right_x - 2, 0, 128 - (right_x - 2), 32, true);
-    display.setTextColor(false);
-    display.setTextSize(2);
-    display.setCursor(right_x + 2, 1);
-    display.printf("LOW");
-    // An almost empty battery
-    display.rect(right_x + 42, 2, 24, 12, false);
-    display.rectFill(right_x + 66, 5, 3, 6, false);
-    display.rectFill(right_x + 44, 4, 4, 8, false);
-    display.setCursor(right_x + 2, 17);
-    display.printf("%.1fV", voltage);
-    display.setTextColor(true);
-    display.setTextSize(1);
-}
-}  // namespace
-
-void begin_boot_report(bool is_display_ready)
-{
-    display_ready = is_display_ready;
-    boot_report_active = true;
-    boot_complete = false;
-    boot_report_started = drivers::system_clock::micros();
-    for (BootStatus &status : boot_status)
-    {
-        status = {};
+    bool u = drivers::in_pins[drivers::BUTTON_ADDR_UP].read();
+    bool d = drivers::in_pins[drivers::BUTTON_ADDR_DOWN].read();
+    bool ok = drivers::in_pins[drivers::BUTTON_SELECT].read();
+    if (devices::robot_dev.play_mode == devices::robot::PLAY) {
+        up = {}; down = {}; select = {};
+        uint32_t held = 0;
+        const bool pressed[] = {u, d, ok};
+        for (int i = 0; i < 3; ++i) {
+            auto &button = testEntry[i];
+            button.sample(pressed[i], now, Event::Up);
+            if (!pressed[i]) {
+                button = {};
+                continue;
+            }
+            if (button.pressed && uint32_t(now - button.since) > held)
+                held = now - button.since;
+            if (held > 1000 + devices::oled::waveDurationMs) {
+                devices::robot_dev.play_mode = devices::robot::TEST;
+                menu.go(Page::Root);
+                shownWave = 0;
+                validFrame = false;
+                waitForRelease = true;
+                for (auto &entry : testEntry) entry = {};
+                return;
+            }
+        }
+        const unsigned wave = held > 1000 ?
+            ((held - 1000) * devices::oled::waveFrames + devices::oled::waveDurationMs - 1) /
+            devices::oled::waveDurationMs : 0;
+        if ((wave != shownWave || (wave == 0 && batteryWarningShown(now) != shownBatteryWarning)) &&
+            uint32_t(now - lastFrame) >= 100) {
+            lastFrame = now;
+            if (submitPlayFrame(wave)) shownWave = wave;
+        }
+        return;
     }
-    set_boot_status(BootComponent::OLED, display_ready ? BootState::OK : BootState::FAILED);
-    current_boot_page = 0;
-    render_boot_page(current_boot_page, 0);
+    if (waitForRelease) {
+        if (u || d || ok) return;
+        waitForRelease = false;
+    }
+    Event ue = up.sample(u, now, Event::Up), de = down.sample(d, now, Event::Down);
+    Event se = select.sample(ok, now, Event::Select);
+    Event e = se != Event::None ? se : (u && d) ? Event::None : ue != Event::None ? ue : de;
+    if (e != Event::None) shellView = false;
+    menu.tick(now);
+    auto &robot = devices::robot_dev;
+    const bool wasKicker = menu.kickerPage();
+    const auto previousVoltage = menu.voltage;
+    const bool wasSquare = menu.page == Page::Square;
+    Effect effect = menu.event(e, robot.robot_id, now);
+    robot.direction_test = menu.driving ? menu.direction : -1;
+    robot.test_dribbler = menu.spinning ? menu.speed : 0;
+    robot.test_kicker = menu.kickerPage();
+    robot.test_voltage = menu.voltage;
+    if ((wasKicker && !robot.test_kicker) || previousVoltage != menu.voltage) {
+        robot.test_kick = devices::robot::DISABLED;
+        devices::kicker_drv.stop();
+    }
+    if (wasSquare && menu.page != Page::Square)
+        robot.stop_square_test(devices::robot::Robot::SquareStatus::Idle);
+    robot.set_control_locked(menu.locked());
+    if (effect == Effect::StartSquare)
+        robot.start_square_test();
+    if (effect == Effect::Kick && robot.test_kick == devices::robot::DISABLED)
+        robot.test_kick = menu.chip ? devices::robot::KICK_UP : devices::robot::KICK_FRONT;
+    if (effect == Effect::SaveId) {
+        devices::robot::RobotSettings saved{};
+        devices::eeprom::get(0, saved);
+        saved.robot_id = menu.editId;
+        devices::eeprom::put(0, saved);
+        devices::robot_dev.robot_id = menu.editId;
+        menu.savedAt = HAL_GetTick();
+    } else if (effect == Effect::Reboot) {
+        kernel::reboot();
+    } else if (effect == Effect::ToPlay) {
+        playFramePending = true;
+        return;
+    }
+    if (!devices::oled_drv.ready()) return;
+    if (lastErrors != devices::oled_drv.transfer_errors) {
+        lastErrors = devices::oled_drv.transfer_errors; validFrame = false;
+    }
+    if (shellView || uint32_t(now - lastFrame) < 100) return;
+    lastFrame = now;
+    Frame frame = render(now);
+    if (validFrame && frame.highlight == previous.highlight && frame.large == previous.large &&
+        std::memcmp(frame.lines, previous.lines, sizeof(frame.lines)) == 0) return;
+    draw(frame);
+    if (devices::oled_drv.submit()) {
+        previous = frame; validFrame = true;
+    }
 }
 
 void set_boot_status(BootComponent component, BootState state, uint8_t detail)
 {
-    if (component >= BootComponent::COUNT)
-    {
-        return;
-    }
-    BootStatus &status = boot_status[static_cast<size_t>(component)];
-    status.state = state;
-    status.detail = detail;
-    render_boot_page(current_boot_page, drivers::system_clock::micros() - boot_report_started);
+    if (component < BootComponent::COUNT)
+        boot_status[static_cast<size_t>(component)] = {state, detail};
 }
-
-void finish_boot_report()
-{
-    boot_complete = true;
-    boot_report_started = drivers::system_clock::micros();
-    current_boot_page = 0;
-    render_boot_page(current_boot_page, 0);
-}
-
-void screen()
-{
-    if (!display_ready)
-    {
-        return;
-    }
-
-    if (boot_report_active)
-    {
-        static bool previous_up = false;
-        static bool previous_down = false;
-        static bool previous_select = false;
-        bool up = drivers::in_pins[drivers::BUTTON_ADDR_UP].read();
-        bool down = drivers::in_pins[drivers::BUTTON_ADDR_DOWN].read();
-        bool select = drivers::in_pins[drivers::BUTTON_SELECT].read();
-        bool up_pressed = up && !previous_up;
-        bool down_pressed = down && !previous_down;
-        bool any_pressed = up_pressed || down_pressed || (select && !previous_select);
-
-        previous_up = up;
-        previous_down = down;
-        previous_select = select;
-
-        if (up_pressed)
-        {
-            current_boot_page = (current_boot_page + 1) % boot_page_count;
-        }
-        else if (down_pressed)
-        {
-            current_boot_page = (current_boot_page + boot_page_count - 1) % boot_page_count;
-        }
-        if (any_pressed)
-        {
-            boot_report_started = drivers::system_clock::micros();
-        }
-
-        uint32_t elapsed = drivers::system_clock::micros() - boot_report_started;
-        if (elapsed < report_duration_us)
-        {
-            render_boot_page(current_boot_page, elapsed);
-            return;
-        }
-        boot_report_active = false;
-    }
-    // static uint32_t last_click = 0;
-    // static bool is_updating = true;
-
-    static bool was_id_changed = false;
-
-    static int counter = 0;
-    // Robot id in the largest font that fits the 32 px height (5x7 font x4 = 20x28 px) on the left,
-    // everything else in the default font in a column on the right
-    constexpr int id_scale = 4;
-    constexpr int right_x = 50;
-    constexpr int line_h = 8;
-    constexpr int version_field_width = 13;  // (128 - right_x) / 6 px per char
-
-    int version_len = strlen(FIRMWARE_VERSION);
-    char vbuf[version_field_width + 1] = {' '};
-
-    // https://www.desmos.com/calculator/goy31sxinl
-    int t2 = 10;
-    int a = version_len > version_field_width ? version_len - version_field_width : 0;
-    int t1 = t2 - a;
-
-    int A = MIN(MAX(counter - (t1 + a), 0), a);
-    int B = MIN(MAX(counter - (t2 + t2 + a), 0), a);
-
-    int offset = A - B;
-
-    strncpy(vbuf, FIRMWARE_VERSION + offset, version_field_width);
-    if (version_len < version_field_width)
-    {
-        for (size_t i = version_len; i < version_field_width; i++)
-        {
-            vbuf[i] = ' ';
-        }
-    }
-    vbuf[version_field_width] = '\0';
-
-    display.rectFill(0, 0, 128, 32, false);  // Очищаем область
-
-    display.setTextSize(id_scale);
-    display.setCursor(0, 2);
-    if (devices::robot_dev.robot_id <= devices::uart_control::kMaxRobotId)
-    {
-        display.printf("%d", devices::robot_dev.robot_id);
-    }
-    else
-    {
-        display.printf("--");  // not received from the RPi yet
-    }
-
-    display.setTextSize(1);
-    if (was_id_changed)
-    {
-        display.setCursor(right_x - 6, 0);
-        display.printf("*");
-    }
-    display.setCursor(right_x, 0);
-    display.printf("%s", vbuf);
-    display.setCursor(right_x, line_h);
-    display.printf("x:%7.3f", devices::robot_dev.pos_global_current.x);
-    display.setCursor(right_x, 2 * line_h);
-    display.printf("y:%7.3f", devices::robot_dev.pos_global_current.y);
-    display.setCursor(right_x, 3 * line_h);
-    display.printf("t%6.2f v%4.0f", devices::robot_dev.pos_global_current.theta, devices::kicker_drv.actual_voltage);
-
-    counter++;
-    if (counter > a + a + t1 + t2)
-    {
-        counter = 0;
-    }
-
-    drivers::out_pins[drivers::LED_DRV1].write(drivers::in_pins[drivers::BUTTON_ADDR_UP].read());
-    drivers::out_pins[drivers::LED_DRV2].write(drivers::in_pins[drivers::BUTTON_ADDR_DOWN].read());
-    drivers::out_pins[drivers::LED_DRV3].write(drivers::in_pins[drivers::BUTTON_SELECT].read());
-    drivers::out_pins[drivers::LED_STM32].toggle();
-
-    static bool old_up = false;
-    static bool old_down = false;
-    static bool old_select = false;
-
-    if (drivers::in_pins[drivers::BUTTON_ADDR_UP].read() && !old_up)
-    {
-        was_id_changed = true;
-        devices::robot_dev.inc_id();
-    }
-    if (drivers::in_pins[drivers::BUTTON_ADDR_DOWN].read() && !old_down)
-    {
-        was_id_changed = true;
-        devices::robot_dev.dec_id();
-    }
-
-    static int save_progress = 0;
-
-    if (drivers::in_pins[drivers::BUTTON_SELECT].read())
-    {
-        save_progress++;
-    }
-    else
-    {
-        save_progress = 0;
-    }
-
-    if (save_progress != 0)
-    {
-        display.clear();
-        display.setCursor(0, 0);
-        display.setTextSize(1);
-        display.printf("    Hold to save    \n settings to EEPROM \n");
-        display.printf("     [");
-        for (int i = 0; i < 10; i++)
-        {
-            display.printf("%c", i <= save_progress ? '#' : ' ');
-        }
-        display.printf("]");
-    }
-
-    if (save_progress > 10)
-    {
-        kinfo("Saving robot config to EEPROM");
-        display.clear();
-        display.setCursor(0, 0);
-        display.setTextSize(1);
-        display.printf("Saving robot\nconfig to EEPROM and\nrebooting...");
-        display.flush();
-
-        devices::eeprom::put(0, static_cast<devices::robot::RobotSettings>(devices::robot_dev));
-        kernel::reboot();
-    }
-
-    old_up = drivers::in_pins[drivers::BUTTON_ADDR_UP].read();
-    old_down = drivers::in_pins[drivers::BUTTON_ADDR_DOWN].read();
-    old_select = drivers::in_pins[drivers::BUTTON_SELECT].read();
-
-    // if (old_up || old_down || old_select)
-    // {
-    //     last_click = drivers::system_clock::micros();
-    // }
-
-    // if (drivers::system_clock::micros() - last_click < 10000000)
-    // {
-    //     display.flush();
-    //     is_updating = true;
-    // }
-    // else
-    // {
-    //     if (is_updating)
-    //     {
-    //         display.clear();
-    //         display.flush();
-    //         is_updating = false;
-    //     }
-    // }
-    if (save_progress == 0)
-    {
-        draw_battery_warning(right_x);
-    }
-    display.flush();
-    // anim = ! anim;
-}
-
 }  // namespace apps::screen

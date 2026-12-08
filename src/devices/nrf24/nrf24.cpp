@@ -2,6 +2,7 @@
 
 #include "devices/device_manager.hpp"
 #include "kernel/kernel.hpp"
+#include "devices/device_manager.hpp"
 
 #define NRF24_REG_RX_ADDR_P0 (uint8_t)0x0A  // Receive address data pipe 0
 #define NRF24_REG_RX_ADDR_P1 (uint8_t)0x0B  // Receive address data pipe 1
@@ -57,7 +58,7 @@ void Nrf24Recv::recv_irq()
         return;
     }
 
-    dts_led.toggle();
+    // dts_led.toggle();
 
     uint32_t timeout_nrf_timer_recv = 0;            // HAL_GetTick();
     rc = spi_instance.rawRead(0x60, &m_lenDbg, 1);  // 0x60 = R_RX_PL_WID command
@@ -105,10 +106,20 @@ void Nrf24Recv::recv_irq()
         packet.data[i] = m_incomeArray[i];
     }
 
-    m_rx_queue.push_back(packet);
+    if (!devices::robot_dev.control_locked()) m_rx_queue.push_back(packet);
 }
 
 // Main receive function
+void Nrf24Recv::discard_pending()
+{
+    bool enabled = NVIC_GetEnableIRQ(EXTI15_10_IRQn);
+    HAL_NVIC_DisableIRQ(EXTI15_10_IRQn);
+    while (!m_rx_queue.isEmpty()) m_rx_queue.pop_front();
+    spi_instance.flushRx();
+    writeReg(0x07, 0x40);
+    if (enabled) HAL_NVIC_EnableIRQ(EXTI15_10_IRQn);
+}
+
 int Nrf24Recv::fetch()
 {
     while (!m_rx_queue.isEmpty())
@@ -198,7 +209,7 @@ bool Nrf24Recv::init()
     {
         w(0x05, 0x43);  // channel set
     }
-
+    
     w(0x00, 0x0D);
     spi_instance.flushRx();
     w(0x00, 0x0C);

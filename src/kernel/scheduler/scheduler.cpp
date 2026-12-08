@@ -8,6 +8,7 @@
 #include "devices/shell/shell.hpp"
 #include "drivers/driver_manager.hpp"
 #include "drivers/system_clock/system_clock.hpp"
+#include "devices/device_manager.hpp"
 
 namespace kernel::scheduler
 {
@@ -18,10 +19,10 @@ enum Apps
 {
     // Order must match tasks[] below
     app_mainloop,
-    app_screen,
     app_setting_broadcaster,
+    app_screen,
     app_monitor_reset,
-    // app_shell,
+    // app_nrf_feedback, app_shell: no radio and no shell, UART4 is the RPi link
     app_count,
 };
 
@@ -43,7 +44,6 @@ TaskDescriptor tasks[app_count] = {
      idle,
      {0},
      LOG_INFO},
-    {"screen", apps::screen::screen, 0, TPS(10), ksperiodic, idle, {0}, LOG_NONE},
     {"setting_broadcaster",
      apps::setting_broadcaster::broadcast_settings,
      0,
@@ -52,7 +52,9 @@ TaskDescriptor tasks[app_count] = {
      idle,
      {0},
      LOG_NONE},
+    {"screen", apps::screen::update, 0, TPS(100), ksperiodic, idle, {0}, LOG_NONE},
     {"monitor_reset", monitor_reset, 0, TPS(1), ksperiodic, idle, {0}, LOG_DEBUG},
+    // {"nrf_feedback", [] { devices::nrf_feedback.send(); }, 0, TPS(10), ksperiodic, idle, {0}, LOG_NONE},
     // {"shell", devices::shell::my_shellLoop, 0, 0, kspersistent, idle, {0}, LOG_DEBUG},
 };
 
@@ -99,9 +101,7 @@ void yield()
         return;
     }
 
-    for (size_t app = 0;
-         app < (devices::robot_dev.play_mode == devices::robot::PLAY ? app_monitor_reset : app_count);  // PLAY: mainloop, screen, setting_broadcaster (no shell: UART4 is the RPi link)
-         app++)
+    for (size_t app = 0; app < app_count; app++)
     {
         if (tasks[app].is_pending == nullptr)
         {
@@ -115,6 +115,18 @@ void yield()
     }
 
     devices::bldcs_drv.pollFeedback();
+    devices::bldcs_drv.updateDriveLeds();
+    bool drive_alarm = false;
+    for (unsigned drive = 0; drive < 4; ++drive)
+    {
+        if (!can_drive_connected[drive] ||
+            can_motor_temperature[drive] > drivers::gpio::drive_overheat_c)
+        {
+            drive_alarm = true;
+            break;
+        }
+    }
+    drivers::buzzer_drv.set_drive_alarm(drive_alarm || devices::battery_dev.is_stopped());
     drivers::can_drv.updateMonitorWindow();
 }
 

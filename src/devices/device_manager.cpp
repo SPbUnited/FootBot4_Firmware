@@ -3,6 +3,7 @@
 #include "FlashStorage_STM32.h"
 #include "apps/screen/screen.hpp"
 #include "drivers/driver_manager.hpp"
+#include "apps/screen/screen.hpp"
 
 namespace devices
 {
@@ -55,6 +56,8 @@ bldc::BldcsConfig bldcs_config = {
     // the wheels turn by hand (the drive accepts 0, FOC keeps running)
     .drive_current_limit = 1.3,
     .drive_current_limit_idle = 0.0,
+    .feedback_leds = {drivers::GPIO_OUT::LED_DRV1, drivers::GPIO_OUT::LED_DRV2, drivers::GPIO_OUT::LED_DRV3,
+                      drivers::GPIO_OUT::LED_DRV4},
 };
 
 bldc::BldcsDriver bldcs_drv(bldcs_config);
@@ -159,6 +162,12 @@ void IRQ_Init(void)
     /* USER CODE END MX_GPIO_Init_2 */
 }
 
+// Never started: the radio is off (UART4 is the RPi link); the telemetry menu reads its (empty) stats
+nrf24::Nrf24FeedbackConfig nrf_feedback_config = {
+    .spi_instance = drivers::spi4,
+};
+nrf24::Nrf24Feedback nrf_feedback(nrf_feedback_config);
+
 void init(drivers::InitStatus driver_status)
 {
     // shell::my_shellInit();
@@ -171,7 +180,8 @@ void init(drivers::InitStatus driver_status)
     kinfo("Shell initialized");
     kinfo("Logger initialized");
     bool oled_initialized = driver_status.i2c && oled_drv.init();
-    apps::screen::begin_boot_report(oled_initialized);
+    apps::screen::set_boot_status(apps::screen::BootComponent::OLED,
+        oled_initialized ? apps::screen::BootState::OK : apps::screen::BootState::FAILED);
     apps::screen::set_boot_status(
         apps::screen::BootComponent::CAN,
         driver_status.can ? apps::screen::BootState::OK : apps::screen::BootState::FAILED);
@@ -206,7 +216,8 @@ void init(drivers::InitStatus driver_status)
     //     kinfo("NRF24 initialized");
     // }
 
-    if (uart_control_dev.init())
+    const bool uart_control_initialized = !uart_control_dev.init();
+    if (!uart_control_initialized)
     {
         kerror("UART Control initialization failed");
     }
@@ -314,13 +325,17 @@ void init(drivers::InitStatus driver_status)
                                   apps::screen::BootState::READY);
     kinfo("Kicker initialized");
     // kinfo("AUAUSDUASDUDevices initialized");
+    // RADIO on the boot page is the command link: UART4 from the RPi, the NRF24 is off
+    apps::screen::set_boot_status(
+        apps::screen::BootComponent::RADIO,
+        uart_control_initialized ? apps::screen::BootState::OK : apps::screen::BootState::FAILED);
 
     IRQ_Init();
     // nrf24_recv.recv_irq();
     uart_control_dev.recv_irq();
     kinfo("Devices initialized");
-    apps::screen::finish_boot_report();
-    apps::screen::screen();
+    drivers::buzzer_drv.play_boot_melody();
+    apps::screen::init();
 }
 
 }  // namespace devices

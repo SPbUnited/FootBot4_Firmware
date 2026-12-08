@@ -5,6 +5,8 @@
 namespace drivers::gpio
 {
 
+inline constexpr float drive_overheat_c = 75.0f;
+
 struct GPIODescriptor
 {
     GPIO_TypeDef* GPIOx;
@@ -28,6 +30,8 @@ struct ADCDescriptor
 class GPIOOutputDriver : public GPIODescriptor
 {
   private:
+    uint8_t pwm_counter = 0;
+
   public:
     GPIOOutputDriver() {}
 
@@ -36,6 +40,9 @@ class GPIOOutputDriver : public GPIODescriptor
     void write(bool state);
 
     void toggle();
+
+    // Advance one of the 100 PWM steps. Call at regular intervals.
+    void soft_pwm(uint8_t threshold, bool reverse);
 };
 
 class GPIOInputDriver : public GPIODescriptor

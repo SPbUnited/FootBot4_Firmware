@@ -10,6 +10,14 @@ namespace devices::kicker
 constexpr float MAX_VOLTAGE = 330;          // [V] the highest charge the capacitors may get
 constexpr float MIN_SETTING_VOLTAGE = 100;  // [V] level 1 of the radio protocol's kicker setting
 
+// [V] capacitor target for a kicker level 0..15 (radio protocol, test menu)
+constexpr double voltageForLevel(uint8_t level)
+{
+    return level == 0    ? 0
+           : level >= 15 ? MAX_VOLTAGE
+                         : MIN_SETTING_VOLTAGE + (level - 1) * (MAX_VOLTAGE - MIN_SETTING_VOLTAGE) / 14;
+}
+
 enum KICKER_STATES
 {
   PREPARE,
@@ -54,6 +62,7 @@ class Kicker: public KickerConfig
 
     void init();
 
+    void stop();
     void update();
     void set_target(uint16_t voltage);
     bool read_deep();

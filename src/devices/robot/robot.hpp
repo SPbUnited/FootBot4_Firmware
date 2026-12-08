@@ -9,6 +9,8 @@
 #include "devices/kicker/kicker.hpp"
 #include "devices/odom/odom.hpp"
 
+#include <map>
+
 namespace devices::robot
 {
 
@@ -103,7 +105,8 @@ struct Robot : RobotSettings, RobotConfig
     KickerMode kicker_mode;
     float kicker_voltage;  // [V] capacitor target, 0 - don't charge
     uint8_t dribbler_setting;
-    bool dribbler_update;
+    bool dribbler_update = true;
+    uint8_t last_dribbler_setting = 0;
     // act() has applied the battery stop (battery_dev.is_stopped()): the dribbler is stopped, commands no
     // longer keep the robot from going idle
     bool battery_stopped = false;
@@ -130,6 +133,15 @@ struct Robot : RobotSettings, RobotConfig
     void set_kicker_setting(uint8_t setting);
     void set_kicker_mode(KickerMode mode);
 
+    bool control_locked() const { return control_locked_; }
+    void set_control_locked(bool locked);
+    void clear_commands();
+    int direction_test = -1;  // Negative while the direction test is stopped.
+    uint8_t test_dribbler = 0;
+    bool test_kicker = false;
+    uint8_t test_voltage = 0;
+    KickerMode test_kick = DISABLED;
+
     void inc_id();
     void dec_id();
 
@@ -140,9 +152,13 @@ struct Robot : RobotSettings, RobotConfig
     void act();
 
     uint8_t play_mode;
-    uint32_t test_timer;
+
+    enum class SquareStatus { Idle, Running, Done, NoImu, NoFeedback, Timeout };
+    SquareStatus square_status = SquareStatus::Idle;
+    uint32_t square_started_ms = 0;
+    uint32_t last_wheel_update_ms = 0;
+    bool wheel_feedback_seen = false;
     uint8_t square_side;
-    bool square_running;
     devices::chassis::StateVector square_start;
     float square_heading;
     bool square_turning;
@@ -150,9 +166,13 @@ struct Robot : RobotSettings, RobotConfig
 
     void start_square_test();
     void update_square_test();
+    void stop_square_test(SquareStatus status);
 
     void nrfm_callback(uint32_t m_id, uint8_t *buf, size_t len);
     std::map<CANFuocoRegisterMap, uint8_t *> CANFuocoRegisterMapNames;
+
+  private:
+    volatile bool control_locked_ = false;
 };
 
 }  // namespace devices::robot

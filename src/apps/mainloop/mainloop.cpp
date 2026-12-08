@@ -52,6 +52,12 @@ void loop()
     devices::uart_control_dev.send_telemetry();
 
     ++mainloop_monitor_cycles;
+    static uint8_t led_cycles = 0;
+    if (++led_cycles == 10)
+    {
+        drivers::out_pins[drivers::LED_STM32].toggle();
+        led_cycles = 0;
+    }
     mainloop_monitor_stage = 0;
 }
 
