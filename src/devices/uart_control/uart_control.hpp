@@ -22,7 +22,7 @@ constexpr uint8_t kSyncByte = 0xA5;
 constexpr uint8_t kNoRobotId = 0xFF;  // the id is not known yet: the RPi gives it, it is not kept over resets
 constexpr uint8_t kMaxRobotId = 15;  // the id buttons wrap at 16
 
-// RX payload: <5eB??B = 5 half-floats + 1 byte + 2 bools + 1 byte = 14 bytes (frame = 16 bytes)
+// RX payload: <5eB??BB = 5 half-floats + 1 byte + 2 bools + 2 bytes = 15 bytes (frame = 17 bytes)
 #pragma pack(push, 1)
 struct RxPacket
 {
@@ -35,9 +35,10 @@ struct RxPacket
     uint8_t angle_mode;
     uint8_t beep;
     uint8_t robot_id;  // kNoRobotId: no id (teleop over UART)
+    uint8_t team;      // robot::Team; NO_TEAM (or anything not blue or yellow): the STM32 keeps its own
 };
 #pragma pack(pop)
-static_assert(sizeof(RxPacket) == 14, "must match CMD_FMT in fb4-runner/src/protocol/uart.py");
+static_assert(sizeof(RxPacket) == 15, "must match CMD_FMT in fb4-runner/src/protocol/uart.py");
 
 // Settings frame RPi -> STM: [kSettingsSyncByte][SettingsPacket][XOR checksum of SYNC+payload],
 // the STM32 fields of Coefficients (robot/control.proto); the RPi keeps them and repeats the frame.
@@ -60,7 +61,7 @@ struct SettingsPacket
 #pragma pack(pop)
 static_assert(sizeof(SettingsPacket) == 32, "must match SETTINGS_FMT in fb4-runner/src/protocol/uart.py");
 
-// TX telemetry payload: <Be?? = 5 bytes (frame = 7 bytes)
+// TX telemetry payload: <Be??B = 6 bytes (frame = 8 bytes)
 #pragma pack(push, 1)
 struct TxTelemetry
 {
@@ -68,8 +69,10 @@ struct TxTelemetry
     uint16_t voltage;
     uint8_t ball_deep;
     uint8_t ball_front;
+    uint8_t team;  // robot::Team
 };
 #pragma pack(pop)
+static_assert(sizeof(TxTelemetry) == 6, "must match TEL_FMT in fb4-runner/src/protocol/uart.py");
 
 // Status frame STM -> RPi, once a second: [kStatusSyncByte][TxStatus][XOR checksum of SYNC+payload]
 constexpr uint8_t kStatusSyncByte = 0x5B;
@@ -125,11 +128,15 @@ class UartControl : public UartControlConfig
     // Robot id agreement with the RPi, see sync_robot_id()
     uint8_t m_known_id = kNoRobotId;  // robot_dev.robot_id as of the last check
     bool m_id_from_buttons = false;   // changed with the buttons, the RPi hasn't taken it yet
+    // The same for the team, see sync_team()
+    uint8_t m_known_team = 0xFF;          // robot_dev.team as of the last check
+    bool m_team_from_button = false;      // toggled with the button, the RPi hasn't taken it yet
 
     void process_command(const RxPacket &pkt);
     void apply_settings(const SettingsPacket &pkt);
     static SettingsPacket current_settings();
     void sync_robot_id(uint8_t rpi_id);
+    void sync_team(uint8_t rpi_team);
     void stop_robot();
     void send_status();
 

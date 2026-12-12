@@ -182,6 +182,12 @@ void Robot::dec_id()
     kverbose("dec_id(): robot_id = %d", robot_id);
 }
 
+void Robot::toggle_team()
+{
+    team = team == TEAM_YELLOW ? TEAM_BLUE : TEAM_YELLOW;  // no team yet: yellow, the RPi's default
+    kinfo("Team -> %s with the button", team == TEAM_BLUE ? "blue" : "yellow");
+}
+
 void Robot::init() {}
 
 void Robot::init(RobotSettings &settings)

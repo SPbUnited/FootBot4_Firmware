@@ -6,6 +6,9 @@ Button debounce is 30 ms. Direction repeat starts at 400 ms, repeats every
 150 ms, and accelerates to 75 ms after two seconds. Both direction buttons
 pressed together are ignored.
 
+In PLAY a short SELECT (released within 700 ms) toggles the team, yellow and blue (README, "team"); the
+PLAY frame shows it after the ID.
+
 Home has position and velocity pages. SELECT opens TO PLAY MODE, Telemetry, Settings, and System.
 At boot and when returning through TO PLAY MODE, the OLED receives a static
 PLAY MODE frame with the current robot ID. Normal PLAY does not refresh it.

@@ -14,6 +14,7 @@ namespace {
 Menu menu;
 Button up, down, select;
 Button testEntry[3];
+Button teamButton;  // SELECT in PLAY: a short press toggles the team, a long one goes on to TEST
 bool waitForRelease = false;
 bool playFramePending = false;
 unsigned shownWave = 0;
@@ -23,6 +24,13 @@ struct Frame { char lines[4][22] = {}; int highlight = -1; bool large = false; }
 using Display = std::remove_reference_t<decltype(devices::oled_drv.display)>;
 bool shownBatteryWarning = false;
 uint8_t shownId = 0;  // the id on the static PLAY frame: a new id from the RPi redraws it
+uint8_t shownTeam = 0;  // the same for the team
+
+// "BLUE" / "YELLOW", "" until the RPi gives the team
+const char *teamText(uint8_t team)
+{
+    return team == devices::robot::TEAM_BLUE ? "BLUE" : team == devices::robot::TEAM_YELLOW ? "YELLOW" : "";
+}
 
 // "07", or "--" until the RPi gives the id (robot_id stays kNoRobotId = 255 after a reset)
 const char *idText(uint8_t id)
@@ -374,7 +382,8 @@ Frame render(uint32_t now) {
                 std::snprintf(f.lines[3], 22, "Last TX: --");
             break;
         }
-        std::snprintf(f.lines[0], 22, "ID:%s %s %s", idText(r.robot_id), r.play_mode == devices::robot::PLAY ? "PLAY" : "TEST", view == 1 ? "VEL" : view == 2 ? "KICK" : "POS");
+        std::snprintf(f.lines[0], 22, "ID:%s %s %s %s", idText(r.robot_id),
+                      r.team == devices::robot::TEAM_BLUE ? "B" : r.team == devices::robot::TEAM_YELLOW ? "Y" : "-", r.play_mode == devices::robot::PLAY ? "PLAY" : "TEST", view == 1 ? "VEL" : view == 2 ? "KICK" : "POS");
         if (view == 1) {
             field(f, 1, "Vx:", r.vel_global_current.x);
             field(f, 2, "Vy:", r.vel_global_current.y);
@@ -426,8 +435,8 @@ bool submitPlayFrame(unsigned wave)
 
     Frame frame;
     std::snprintf(frame.lines[0], 22, "PLAY MODE");
-    const uint8_t id = devices::robot_dev.robot_id;
-    std::snprintf(frame.lines[1], 22, "ID: %s", idText(id));
+    const uint8_t id = devices::robot_dev.robot_id, team = devices::robot_dev.team;
+    std::snprintf(frame.lines[1], 22, *teamText(team) ? "ID: %s %s" : "ID: %s", idText(id), teamText(team));
     draw(frame);
     devices::oled::drawRobotIcon(oled.display);
     devices::oled::drawWave(oled.display, 0, wave * (devices::oled::waveWidth - 4) / devices::oled::waveFrames, 15, 5);
@@ -438,6 +447,7 @@ bool submitPlayFrame(unsigned wave)
         return false;
     shownBatteryWarning = warning;
     shownId = id;
+    shownTeam = team;
     return true;
 }
 
@@ -446,6 +456,7 @@ void init() {
     menu = {}; up = {}; down = {}; select = {};
     validFrame = shellView = false;
     for (auto &button : testEntry) button = {};
+    teamButton = {};
     waitForRelease = false;
     shownWave = 0;
     playFramePending = devices::robot_dev.play_mode == devices::robot::PLAY;
@@ -474,6 +485,7 @@ void update() {
             playFramePending = false;
             validFrame = false;
             devices::robot_dev.play_mode = devices::robot::PLAY;
+            teamButton = {};
         }
         return;
     }
@@ -482,6 +494,8 @@ void update() {
     bool ok = drivers::in_pins[drivers::BUTTON_SELECT].read();
     if (devices::robot_dev.play_mode == devices::robot::PLAY) {
         up = {}; down = {}; select = {};
+        if (teamButton.sample(ok, now, Event::Select) == Event::Select)  // released before the long press (700 ms)
+            devices::robot_dev.toggle_team();
         uint32_t held = 0;
         const bool pressed[] = {u, d, ok};
         for (int i = 0; i < 3; ++i) {
@@ -500,6 +514,7 @@ void update() {
                 validFrame = false;
                 waitForRelease = true;
                 for (auto &entry : testEntry) entry = {};
+                teamButton = {};
                 return;
             }
         }
@@ -507,7 +522,8 @@ void update() {
             ((held - 1000) * devices::oled::waveFrames + devices::oled::waveDurationMs - 1) /
             devices::oled::waveDurationMs : 0;
         const bool stale = wave == 0 &&
-            (batteryWarningShown(now) != shownBatteryWarning || devices::robot_dev.robot_id != shownId);
+            (batteryWarningShown(now) != shownBatteryWarning || devices::robot_dev.robot_id != shownId ||
+             devices::robot_dev.team != shownTeam);
         if ((wave != shownWave || stale) &&
             uint32_t(now - lastFrame) >= 100) {
             lastFrame = now;

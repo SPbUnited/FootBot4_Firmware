@@ -23,6 +23,7 @@ inline Feedback nrf_feedback;
 namespace robot {
 enum { PLAY, TEST };
 enum { DISABLED, KICK_UP, KICK_FRONT };
+enum Team : uint8_t { TEAM_BLUE = 1, TEAM_YELLOW = 2, NO_TEAM = 0xFF };
 struct RobotSettings { float unrelated = 12.5f; uint8_t robot_id = 7, signature = 123; };
 struct Robot : RobotSettings {
     float dribbler_setting_to_vel = 37.5f;
@@ -39,6 +40,8 @@ struct Robot : RobotSettings {
     int play_mode = PLAY;
     struct Vec { float x = 0, y = 0, theta = 0; } pos_global_current, vel_global_current;
     void set_control_locked(bool v) { locked = v; }
+    uint8_t team = NO_TEAM;
+    void toggle_team() { team = team == TEAM_YELLOW ? TEAM_BLUE : TEAM_YELLOW; }
 };
 }
 inline robot::Robot robot_dev;

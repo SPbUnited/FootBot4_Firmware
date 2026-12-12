@@ -80,7 +80,7 @@ https://web.archive.org/web/20231210061404/https://api.csswg.org/bikeshed/?force
 | PF10, PF9 | `BS2_SOURCE`, `BS2_SINK` (BALL2 TX/RX) | PF10 — вход `CHECKER_DEEP`, PF9 — выход `DEEP_LED` |
 | PE11 | `BTN_ADR_UP` | `BUTTON_ADDR_UP`: id + 1 |
 | PE10 | `BTN_ADR_DOWN` | `BUTTON_ADDR_DOWN`: id − 1 |
-| PE9 | `BTN_CAP_DSG`: по схеме кнопка разряда конденсаторов | `BUTTON_SELECT`: удержание сохраняет настройки в EEPROM |
+| PE9 | `BTN_CAP_DSG`: по схеме кнопка разряда конденсаторов | `BUTTON_SELECT`: в меню выбор, удержание — назад; в PLAY короткое нажатие переключает команду |
 | PF13 | `BUZZER` (через транзистор VT1) | пищалка, тон с TIM7 |
 | PG2…PG6 | `DRV1…DRV5_STATUS_LED` | `LED_DRV1…5` |
 | PD15 | `MCU_OK_LED` | `LED_STM32`, мигает в `screen` |
@@ -212,8 +212,8 @@ cp ~/.platformio/packages/tool-ldscripts-ststm32/stm32f4/STM32F429ZITX_FLASH.ld 
 
 | Направление | Формат (Python struct) | Поля | Кадр |
 |---|---|---|---|
-| RPi → STM | `<5eB??B` | vel_x, vel_y, w, dribbler, kicker [В] (fp16), kicker_mode, angle_mode, beep, robot_id | 16 байт |
-| STM → RPi | `<Be??` | robot_id, напряжение кикера [В] (fp16), ball_deep, ball_front | 7 байт |
+| RPi → STM | `<5eB??BB` | vel_x, vel_y, w, dribbler, kicker [В] (fp16), kicker_mode, angle_mode, beep, robot_id, team | 17 байт |
+| STM → RPi | `<Be??B` | robot_id, напряжение кикера [В] (fp16), ball_deep, ball_front, team | 8 байт |
 | RPi → STM, настройки | `<8f` | angle_k, angle_b, max_linear_vel, max_linear_accel, max_angular_vel, max_angular_accel, wheel_vel_p, wheel_vel_i (float32); NaN — по умолчанию | 34 байта, синхробайт `0x5A` |
 
 Если формат меняется, прошивку, раннер и teleop надо обновлять вместе: кадры другой длины не распознаются, и робот стоит.
@@ -250,3 +250,13 @@ Id робота хранится только в hostname RPi (`fb4-NN`), в EEP
 
 - Id, выставленный кнопками, пока раннер не запущен, живёт до сброса STM.
 - Звёздочка `*` на экране («id изменён кнопками») не гаснет до перезагрузки, даже когда RPi уже принял id.
+
+### team
+
+Команда SSL (синяя или жёлтая) нужна RPi, чтобы найти робота в SSL vision. Хранится она в `.env` RPi (`FB4_ROBOT_TEAM`), в STM — только до сброса (`robot_dev.team`), и согласуется так же, как id:
+
+- Значения: `1` — синяя, `2` — жёлтая (как `vision_receiver.Team` раннера), `0xFF` — нет команды. После загрузки у STM команды нет, STM берёт её от RPi с первого кадра.
+- В PLAY короткое нажатие третьей кнопки (SELECT, PE9; не +id/−id) переключает жёлтую и синюю; без команды — на жёлтую. Длинное (дольше 0,7 с) не переключает: удержание дольше 1 с, как и раньше, уводит в TEST.
+- Переключённую кнопкой команду STM держит, пока RPi не пришлёт её же: RPi берёт команду STM, если она отличается дольше 1 с, и записывает её в свой `.env`.
+- Команда от RPi, кроме `1` и `2` (`0xFF` у teleop), не меняет команду STM.
+- Экран PLAY: `ID: 07 BLUE` / `ID: 07 YELLOW`, без команды — только id; экран телеметрии — `B` / `Y` / `-` после id.

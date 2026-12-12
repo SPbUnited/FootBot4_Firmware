@@ -25,9 +25,17 @@ int main() {
     advance(100);
     assert(rows[0] == "PLAY MODE" && rows[1] == "ID: 07" && oled_drv.frames == playFrames + 1);
     playFrames = oled_drv.frames;
-    click(BUTTON_SELECT);
+    robot_dev.team = robot::TEAM_YELLOW;  // the RPi's team
+    advance(100);
+    assert(rows[1] == "ID: 07 YELLOW" && oled_drv.frames == playFrames + 1);
+    playFrames = oled_drv.frames;
+    click(BUTTON_SELECT);  // a short press in PLAY toggles the team
+    assert(robot_dev.team == robot::TEAM_BLUE && rows[1] == "ID: 07 BLUE" && oled_drv.frames == playFrames + 1);
+    playFrames = oled_drv.frames;
+    for (int pin : {BUTTON_ADDR_UP, BUTTON_ADDR_DOWN}) click(pin);
     advance(1000);
-    assert(oled_drv.frames == playFrames && eeprom::writes == 0 && !robot_dev.locked);
+    assert(robot_dev.team == robot::TEAM_BLUE && oled_drv.frames == playFrames && eeprom::writes == 0 &&
+           !robot_dev.locked && robot_dev.play_mode == robot::PLAY);
     for (int pin : {BUTTON_ADDR_UP, BUTTON_ADDR_DOWN, BUTTON_SELECT}) {
         in_pins[pin].value = true;
         advance(10);
@@ -55,6 +63,7 @@ int main() {
             playFrames = oled_drv.frames;
         }
     }
+    assert(robot_dev.team == robot::TEAM_BLUE);  // a long press goes to TEST and leaves the team
     advance(100);
     click(BUTTON_SELECT, true); // return home for telemetry checks
     unsigned frames = oled_drv.frames;
@@ -148,7 +157,7 @@ int main() {
     click(BUTTON_SELECT);
     advance(100);
     assert(robot_dev.play_mode == robot::PLAY && oled_drv.frames == frames + 1);
-    assert(rows[0] == "PLAY MODE" && rows[1] == "ID: 08");
+    assert(rows[0] == "PLAY MODE" && rows[1] == "ID: 08 BLUE");
     robot_dev.pos_global_current.x = 42;
     advance(1000);
     assert(oled_drv.frames == frames + 1);

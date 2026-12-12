@@ -14,6 +14,16 @@
 namespace devices::robot
 {
 
+// The SSL team, for the RPi to find the robot in SSL vision. Not kept over resets: the RPi gives it (its .env), the
+// third button (SELECT, a short press in PLAY) toggles it and the RPi takes it. The values go over the UART as they are
+// (fb4-runner: vision_receiver.Team)
+enum Team : uint8_t
+{
+    TEAM_BLUE = 1,
+    TEAM_YELLOW = 2,
+    NO_TEAM = 0xFF,  // not known yet; anything else that isn't blue or yellow too
+};
+
 enum MODES
 {
     PLAY = 0,
@@ -110,6 +120,9 @@ struct Robot : RobotSettings, RobotConfig
     // act() has applied the battery stop (battery_dev.is_stopped()): the dribbler is stopped, commands no
     // longer keep the robot from going idle
     bool battery_stopped = false;
+
+    uint8_t team = NO_TEAM;  // Team
+    void toggle_team();
 
     uint32_t nonidle_timer;
     // Angular commands below these keep the robot idle, so heading-hold jitter doesn't wake it

@@ -120,6 +120,12 @@ int UartControl::fetch()
         m_id_from_buttons = true;
         m_known_id = robot_dev.robot_id;
     }
+    // ... and robot_dev.team when the team button is pressed
+    if (robot_dev.team != m_known_team)
+    {
+        m_team_from_button = true;
+        m_known_team = robot_dev.team;
+    }
 
     if (m_has_settings)
     {
@@ -132,6 +138,7 @@ int UartControl::fetch()
         m_has_pkt = false;
         m_link_active = true;
         sync_robot_id(m_last_pkt.robot_id);
+        sync_team(m_last_pkt.team);
         process_command(m_last_pkt);
     }
     else if (m_link_active && HAL_GetTick() - m_lastPacketTime > kLinkTimeout_ms)
@@ -166,6 +173,28 @@ void UartControl::sync_robot_id(uint8_t rpi_id)
     kinfo("Robot id %d -> %d from the RPi", own_id, rpi_id);
     robot_dev.robot_id = rpi_id;
     m_known_id = rpi_id;
+}
+
+// The team lives in the RPi's .env (FB4_ROBOT_TEAM) and is agreed like the id: the STM32 starts without one and takes
+// the RPi's; a team toggled with the button is kept until the RPi takes it (and saves it to its .env)
+void UartControl::sync_team(uint8_t rpi_team)
+{
+    if (rpi_team != robot::TEAM_BLUE && rpi_team != robot::TEAM_YELLOW)
+    {
+        return;
+    }
+    if (rpi_team == robot_dev.team)
+    {
+        m_team_from_button = false;
+        return;
+    }
+    if (m_team_from_button)
+    {
+        return;
+    }
+    kinfo("Team -> %s from the RPi", rpi_team == robot::TEAM_BLUE ? "blue" : "yellow");
+    robot_dev.team = rpi_team;
+    m_known_team = rpi_team;
 }
 
 void UartControl::stop_robot()
@@ -268,6 +297,7 @@ void UartControl::send_telemetry()
     tel.voltage = fp32_to_fp16(devices::kicker_drv.get_voltage());
     tel.ball_deep = devices::kicker_drv.read_deep();
     tel.ball_front = devices::kicker_drv.read_front();
+    tel.team = devices::robot_dev.team;
 
     uint8_t frame[kTxFrameLen];
     frame[0] = kSyncByte;
