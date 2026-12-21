@@ -1,89 +1,38 @@
-# OLED menu (128 × 32)
+# Меню OLED (128 × 32), светодиоды и пищалка
 
-The interface uses four 6 × 8 character rows (21 characters per row). UP/DOWN
-navigate, a short SELECT opens/confirms, and SELECT held for 700 ms goes back.
-Button debounce is 30 ms. Direction repeat starts at 400 ms, repeats every
-150 ms, and accelerates to 75 ms after two seconds. Both direction buttons
-pressed together are ignored.
+На экране SSD1315 четыре строки по 21 символу (6 × 8). `main_rev1.1` был слит в `fb4/uart-canfuoco` 2026-12-08 (коммит `6d74f0c`); меню и локальные тесты оттуда дополнены UART, командой SSL и защитой батареи. Ниже поведение целевой ветки, а не оригинальной rev1.1.
 
-In PLAY a short SELECT (released within 700 ms) toggles the team, yellow and blue (README, "team"); the
-PLAY frame shows it after the ID.
+## PLAY и TEST
 
-Home has position and velocity pages. SELECT opens TO PLAY MODE, Telemetry, Settings, and System.
-At boot and when returning through TO PLAY MODE, the OLED receives a static
-PLAY MODE frame with the current robot ID. Normal PLAY does not refresh it.
-Telemetry adds a kicker voltage page. System contains the scrolling firmware
-version and a reboot confirmation, initially selecting Cancel.
+На старте PLAY показывает `ID: --`, пока RPi не сообщил id. Затем видны id и `BLUE`/`YELLOW`. Короткий SELECT (отпущен до 700 мс) переключает команду (см. [UART team](uart-protocol.md#team)). Экран перерисовывается при изменении id/team, предупреждения батареи и анимации входа в TEST; в остальное время остаётся статичным.
 
-Settings blocks drive, dribbler, charging and kicking. Changing ID edits a draft
-in the range 0–15. SELECT writes the ID immediately, preserving all other stored
-settings and the existing signature, then applies it without reboot. Confirming
-the unchanged ID does not write flash. Holding SELECT cancels the editor; holding
-it again from Settings returns to the menu and releases the block. Pending radio
-packets and old targets are discarded; new commands can then resume movement.
-A reboot confirmation uses the same block. Navigation and telemetry do not
-switch PLAY/TEST. In PLAY the OLED retains its last image. Hold any menu button
-for over three seconds to enter TEST, then release the buttons to use the menu. The displayed velocities come from the existing robot state;
-they are not newly added measured wheel feedback.
+Удержание любой кнопки более 1 с запускает двухсекундную анимацию, более 3 с открывает TEST; отпусти кнопки перед навигацией. UP/DOWN перемещают выбор, короткий SELECT открывает/подтверждает, удержание SELECT 700 мс возвращает назад. Debounce 30 мс, повтор направления начинается после 400 мс, каждые 150 мс, после 2 с каждые 75 мс; одновременные UP и DOWN игнорируются. См. [`Button::sample`, `Menu::event`](../src/apps/screen/menu.hpp), [`apps::screen::update`](../src/apps/screen/screen.cpp) и `waveDurationMs` в [`wave.hpp`](../src/devices/oled/wave.hpp).
 
-## Implementation
+В корне: TO PLAY MODE, Telemetry, Settings, System, Tests. Telemetry показывает позицию, скорости, напряжение кикера, батарею и диагностику; скорости берутся из существующего состояния робота, а не новой измерительной обратной связи. System показывает прокручиваемую `FIRMWARE_VERSION` и подтверждение reboot, изначально Cancel. Home переключает страницы позиции/скорости. В Tests есть Dribbler, Kicker и Direction. В коде сохранён тест квадрата (`Page::Square`, `Robot::start_square_test`, 4 × 25 см), но перехода в `Page::Square` из действующего меню нет; в PLAY прямого запуска кнопкой также нет. `Page::BootPage` аналогично содержит рендер, но не открывается из текущего System. Это расхождение со старым README, а не повод считать тест доступным. Тесты требуют отдельного согласованного стенда.
 
-- `menu.hpp`: hardware-independent button timing and menu transitions.
-- `screen.cpp`: device integration, bounded formatting, four-row rendering and
-  changed-frame detection. Inputs run at 100 Hz; display submissions at most 10 Hz.
-- OLED frame transfer uses I2C2 TX DMA1 Stream7 Channel7, with a dedicated copied
-  frame buffer in the existing OLED library. The small address-window command is
-  sent synchronously with a 2 ms timeout. DMA completion/error IRQs release the
-  transfer, failures retry, and a 50 ms watchdog resets a stuck transfer.
-- `Robot::set_control_locked()` clears commands and radio queues on both edges.
-  Robot setters reject commands while blocked; `act()`, BLDC register output and
-  kicker output also enforce the block. Physical power-off remains active.
-- PLAY runs mainloop and settings broadcaster. The scheduled screen task returns
-  after checking for a long press in PLAY. TEST runs the OLED interface, shell and monitor reset. `oledPrint` only accepts TEST and an idle OLED transfer;
-  its temporary output remains until the next UI button event.
+## Настройки и ограничения
 
-The EEPROM wrapper uses flash emulation and does not return a physical write
-status. The on-screen Saved message indicates completion of that existing API;
-power-cycle retention requires the board check below.
+Settings блокирует управление колёсами, дриблером, зарядом и ударами. При редактировании id (0–15) SELECT сохраняет новое значение через EEPROM wrapper, остальные настройки и signature сохраняются; неизменённый id не записывается. Долгое SELECT отменяет редактор, повторное возвращает из Settings и снимает блокировку. Перезагрузка использует ту же блокировку. Навигация и просмотр телеметрии сами по себе не блокируют команды RPi. EEPROM wrapper эмулирует flash и не возвращает физический результат записи; Saved означает завершение вызова API. **В этой ветке id из EEPROM при старте не читается**: после сброса авторитетен RPi hostname; сохранение id в меню временное до согласования с RPi.
 
-## Automated validation
+[`Robot::set_control_locked`](../src/devices/robot/robot.cpp) очищает цели, обнуляет уставки и останавливает кикер при обеих сменах блокировки; большинство setters отвергают команды во время блокировки, `Robot::act`, `BldcsDriver::motorWrite` и `Kicker::update` контролируют выходы. UART продолжает принимать кадры; не говорить об очищенной radio queue (радио выключено). `set_kicker_voltage` не имеет раннего guard, но вывод кикера определяется режимом и блокировкой. После выхода старые цели не должны возобновляться; новые входные команды могут действовать сразу. Физическая кнопка выключения остаётся активной.
 
-Run from the repository root:
+Защита батареи приоритетнее меню: в состоянии STOPPED тесты не действуют, кикер разряжается, меню заменяется мигающим предупреждением; затем может сработать отключение питания. См. [контроль батареи](hardware.md#контроль-батареи). Старый `low_battery` rev1.1 (19,2 В 20 с, остановка через очередь приводов) заменён `battery_dev`. Rev1.1 лишь переставала заряжать кикер. Дриблер получает уставку каждый цикл, не только при изменении, чтобы перезапускаться после блокировки/остановки.
 
-```sh
-sh tests/host/run.sh
-pio run -e disco_f429zi
-```
+## Реализация
 
-Host tests cover debounce, hold/release separation, repeat timing and timer wrap,
-menu boundaries, cancel/default reboot, ID wrap and duplicate-write suppression.
-The actual screen integration is exercised with fake GPIO/OLED/storage: bounds
-of every rendered string, large numbers and NaN, simultaneous directions,
-scrolling version, preservation of stored settings, and shell takeover.
-The actual Robot implementation is exercised with fake device endpoints for
-lock/unlock, discarded targets, direct target mutation while blocked, and
-resumption by a new command. These tests do not simulate STM32 DMA, CAN or flash.
+- [`menu.hpp`](../src/apps/screen/menu.hpp): независимые от HAL времена кнопок и переходы меню.
+- [`screen.cpp`](../src/apps/screen/screen.cpp): интеграция устройств, ограниченное форматирование, четырёхстрочный вывод и сравнение кадров. Ввод 100 Гц, обычно отправка до 10 Гц.
+- [`src/devices/oled`](../src/devices/oled), [`lib/oled_ssd1315`](../lib/oled_ssd1315): I2C2 TX DMA1 Stream7 Channel7, выделенный буфер копии кадра; установка адресного окна синхронно с таймаутом 2 мс; завершение/ошибка DMA освобождают передачу, при ошибке повтор, watchdog 50 мс.
+- `mainloop`, `setting_broadcaster`, `screen`, `monitor_reset` работают и в PLAY, и в TEST. Радио `nrf24_recv`/`nrf_feedback` и shell не запускаются, SPI4 не инициализируется; меню может показывать пустые NRF-статистики. UART4 занят RPi; не включай на нём shell. `oledPrint` в исходниках имеет условие TEST и свободной передачи, временное изображение до следующего события кнопки, но сейчас через shell недоступна.
 
-## Board acceptance — NOT YET RUN
+## Светодиоды и пищалка
 
-1. Check all pages on the 128 × 32 OLED: inverse selection, large ID, long version,
-   negative/overflow values, short/long presses and simultaneous directions.
-2. In PLAY, verify that the OLED retains its last image. In TEST with telemetry open, send motion commands. Enter Settings and check wheels and
-   dribbler stop, charge and kick outputs deactivate, and incoming commands cannot
-   restart them. Check the physical power-off button independently.
-3. Cancel an edited ID; confirm the old ID remains. Save a different ID, leave
-   Settings, and verify only new commands for the new ID work without reboot.
-   Power-cycle and verify ID retention and unchanged other stored settings.
-4. Leave Settings while commands are not being sent: no previous target may resume.
-   Repeat for Cancel/back from reboot confirmation; then test confirmed reboot.
-5. Observe `kernel::scheduler::get_tasks()` execution/period maxima for mainloop
-   and screen, plus `devices::oled_drv.max_transfer_us` and `transfer_errors`, using
-   the debugger. Compare telemetry with a static menu under the same radio load.
-   Confirm no missed 10 ms control deadlines during normal display refresh.
-   The DMA wire duration itself is expected to exceed 10 ms; it must not occupy
-   that time in the CPU task. Record actual measurements before hardware acceptance.
-6. Exercise OLED disconnect/reconnect and check retries, error counting and
-   continued input/control processing. Check `oledPrint` rejection in PLAY and
-   temporary output in TEST.
+`LED_DRV1..4` (`BldcsDriver::updateDriveLeds`): горит при связи; при температуре двигателя или платы выше 75 °C (`drive_overheat_c`) мигает 5 раз с паузой 1 с. Пищалка на PF13, TIM7 ([`src/drivers/buzzer`](../src/drivers/buzzer)): 2 кГц по `beep` от RPi; тревога 554 Гц при отсутствии связи с одним из приводов, температуре **мотора** выше порога или остановке батареи (`scheduler::yield`). Тревога гаснет через 3 с после устранения причины, имеет приоритет над писком. Мелодия есть при загрузке. См. [`driver_manager.cpp`](../src/drivers/driver_manager.cpp) и [`scheduler.cpp`](../src/kernel/scheduler/scheduler.cpp).
 
-No device upload is part of the automated checks.
+## Проверки без платы
+
+Существующий `tests/host/run.sh` компилирует тесты меню, `Robot` и экрана на фейках: debounce, hold/release, repeat, wrap таймера, границы меню, cancel/default reboot, id wrap и отсутствие повторной записи; ограничение строк, большие числа и NaN, прокрутку версии, сохранение settings, shell takeover в фейке; проверку блокировок и возобновления новых команд. Это не симуляция STM32 DMA, CAN или flash. Актуальный статус и команды отдельно: [сборка и проверки](build-and-checks.md). Старый отчёт rev1.1 не является приёмкой этой ветки.
+
+## Приёмка на плате (не выполнялась в этом аудите)
+
+Только по отдельному согласованию и на подготовленном стенде. Проверить все страницы с различными id, длинной версией, отрицательными/слишком большими числами, короткими/длинными нажатиями и одновременными направлениями. В PLAY экран стабилен между событиями; проверить изменение id/team и предупреждения, переход в TEST. На странице Telemetry команды RPi действуют; Settings должен заблокировать движение, дриблер, заряд и удары, и новые команды не должны снимать блокировку. Проверить физическое выключение отдельно. Отмена редактора сохраняет id; новый id согласуется с RPi, прежние settings остаются. После перезапуска STM32 берёт id от RPi, а не из EEPROM. При выходе без новых команд старые цели не должны оживать; повторить для Cancel/back из reboot и согласованной перезагрузки. Сравнить `get_tasks()` execution/period maxima, `devices::oled_drv.max_transfer_us`, `transfer_errors` в одинаковых условиях UART (не радио) и убедиться, что нет пропущенных 10 мс дедлайнов: длительность DMA по проводу может превышать 10 мс, но не должна занимать CPU на всё это время. Проверить отключение/подключение OLED, retry и продолжающийся ввод/управление. Исторический тест shell `oledPrint` относится к конфигурации с активным shell, не к UART4 ветки; выполнять только при отдельной конфигурации.
