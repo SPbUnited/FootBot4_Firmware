@@ -123,6 +123,10 @@ void yield()
         }
     }
     drivers::buzzer_drv.set_drive_alarm(drive_alarm || low_battery);
+    if (devices::robot_dev.control_locked())
+    {
+        drivers::buzzer_drv.stop_song();  // the menu ignores the radio, so nothing else could stop it
+    }
     drivers::can_drv.updateMonitorWindow();
 }
 

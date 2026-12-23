@@ -2,20 +2,38 @@
 
 #include "decoders/debug_override.hpp"
 #include "decoders/new_old_and_old_format.hpp"
+#include "drivers/driver_manager.hpp"
 // #include "devices/device_manager.hpp"
 
 namespace devices::nrfm_decoder
 {
 
+void NRFMDecoder::update_song(const NRFMPacket *packet, uint8_t len)
+{
+    const auto type = packet->packet.packet_type;
+    const auto &command = packet->packet.payload.old_format;
+    if ((type != NRFM_OLD_FORMAT && type != NRFM_NEW_OLD_FORMAT) || len != sizeof(command) + 1)
+    {
+        return;
+    }
+
+    switch (song_trigger.on_packet(packet->packet.robot_id, command.KF, command.KU))
+    {
+        case SongCommand::START:
+            drivers::buzzer_drv.start_song(robot_dev.robot_id);
+            break;
+        case SongCommand::STOP:
+            drivers::buzzer_drv.stop_song();
+            break;
+        case SongCommand::NONE:
+            break;
+    }
+}
+
 void NRFMDecoder::nrfm_rx_callback(uint8_t *data, uint8_t len)
 {
     if (robot_dev.control_locked() || len == 0) return;
     NRFMPacket *packet = reinterpret_cast<NRFMPacket *>(data);
-
-    if (packet->packet.robot_id != robot_dev.robot_id)
-    {
-        return;
-    }
 
     bool is_phantom_packet = true;
 
@@ -42,6 +60,13 @@ void NRFMDecoder::nrfm_rx_callback(uint8_t *data, uint8_t len)
         //     packet->data[22], packet->data[23], packet->data[24], packet->data[25],
         //     packet->data[26], packet->data[27], packet->data[28], packet->data[29],
         //     packet->data[30], packet->data[31]);
+        return;
+    }
+
+    update_song(packet, len);  // before the id check: a kick to any robot counts
+
+    if (packet->packet.robot_id != robot_dev.robot_id)
+    {
         return;
     }
 

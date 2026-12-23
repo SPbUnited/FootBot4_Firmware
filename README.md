@@ -1,6 +1,8 @@
 # Прошивка для FootBot 4
 Программатор JLink. Чтобы поменять на ST-Link, надо изменить параметр в platformio.ini
 
+В этой ветке роботы играют песню на пищалках, кикер отключён: [docs/buzzer-song.md](docs/buzzer-song.md)
+
 ## Важные моменты
 Так как main - это cpp файл, то для корректной работы прерываний требуется extern "C". https://community.platformio.org/t/hal-delay-infinite-loop-due-to-return-0-from-hal-gettick/45129
 ## Стек: 

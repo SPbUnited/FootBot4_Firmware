@@ -4,6 +4,7 @@
 #include "drivers/gpio/gpio.hpp"
 #include "half_float.h"
 #include "inttypes.h"
+#include "song_trigger.hpp"
 
 namespace devices::nrfm_decoder
 {
@@ -67,6 +68,10 @@ struct NRFMDecoderConfig
 
 class NRFMDecoder : public NRFMDecoderConfig
 {
+  private:
+    SongTrigger song_trigger;
+    void update_song(const NRFMPacket *packet, uint8_t len);
+
   public:
     NRFMDecoder(NRFMDecoderConfig &nrfm_decoder_config) : NRFMDecoderConfig(nrfm_decoder_config) {}
 
